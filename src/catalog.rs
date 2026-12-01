@@ -10,13 +10,81 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-pub const MAGIC_CATALOG: &[u8; 8] = b"ABIDX\x03\x00\x00";
-pub const MAGIC_DELTA: &[u8; 8] = b"ABDLT\x03\x00\x00";
-pub const MAGIC_STORE: &[u8; 8] = b"ABSTR\x03\x00\x00";
+pub const MAGIC_CATALOG: &[u8; 8] = b"ABIDX\x04\x00\x00";
+pub const MAGIC_DELTA: &[u8; 8] = b"ABDLT\x04\x00\x00";
+pub const MAGIC_STORE: &[u8; 8] = b"ABSTR\x04\x00\x00";
 pub const CATALOG_DICT: &[u8] = include_bytes!("../../tools/db/keys/catalog.dict");
 pub const HEADER_LEN: usize = 128;
 pub const DEFAULT_PUBLISHER_PUBKEY_HEX: &str =
     "f52da618bf33258de11332271c06097a1faf0cda1feb9dd8d1d354237692c971";
+
+pub const NONE_PERSON: u32 = u32::MAX;
+pub const MULTI_FLAG: u32 = 0x8000_0000;
+pub const MAX_MULTI_COUNT: usize = 126;
+
+#[inline]
+pub fn pack_person_ref(ids: &[u32], links_buf: &mut Vec<u32>) -> u32 {
+    match ids.len() {
+        0 => NONE_PERSON,
+        1 => ids[0] & !MULTI_FLAG,
+        _ => {
+            let count = ids.len().min(MAX_MULTI_COUNT);
+            let offset = links_buf.len();
+            debug_assert!(offset <= 0x00FF_FFFF);
+            links_buf.extend_from_slice(&ids[..count]);
+            MULTI_FLAG | ((count as u32) << 24) | ((offset as u32) & 0x00FF_FFFF)
+        }
+    }
+}
+
+#[inline]
+pub fn unpack_person_ref<'a>(val: u32, links: &'a [u32], single_buf: &'a mut [u32; 1]) -> &'a [u32] {
+    if val == NONE_PERSON {
+        &[]
+    } else if (val & MULTI_FLAG) == 0 {
+        single_buf[0] = val;
+        &single_buf[..]
+    } else {
+        let count = ((val >> 24) & 0x7F) as usize;
+        let offset = (val & 0x00FF_FFFF) as usize;
+        links.get(offset..offset + count).unwrap_or(&[])
+    }
+}
+
+#[inline]
+pub fn person_ref_contains(val: u32, links: &[u32], target_id: u32) -> bool {
+    if val == NONE_PERSON {
+        false
+    } else if (val & MULTI_FLAG) == 0 {
+        val == target_id
+    } else {
+        let count = ((val >> 24) & 0x7F) as usize;
+        let offset = (val & 0x00FF_FFFF) as usize;
+        links.get(offset..offset + count).map(|s| s.contains(&target_id)).unwrap_or(false)
+    }
+}
+
+pub fn format_person_list(ids: &[u32], table: &[String], empty_fallback: &str) -> String {
+    if ids.is_empty() {
+        return empty_fallback.to_string();
+    }
+    let mut out = String::new();
+    for &id in ids {
+        if let Some(name) = table.get(id as usize) {
+            if !name.is_empty() {
+                if !out.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str(name);
+            }
+        }
+    }
+    if out.is_empty() {
+        empty_fallback.to_string()
+    } else {
+        out
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum CatalogError {
@@ -69,10 +137,12 @@ pub struct StoreMeta {
     pub titles_bytes: u64,
     pub search_bytes: u64,
     pub desc_bytes: u64,
+    pub author_links_count: u32,
+    pub reader_links_count: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<BookRecord>() == 64);
-const _: () = assert!(std::mem::size_of::<StoreMeta>() == 64);
+const _: () = assert!(std::mem::size_of::<StoreMeta>() == 72);
 
 impl BookRecord {
     #[inline]
@@ -95,8 +165,8 @@ pub struct NetBookItem {
     pub id: u32,
     pub info_hash: [u8; 20],
     pub title: String,
-    pub author_id: u32,
-    pub reader_id: u32,
+    pub author_ids: Vec<u32>,
+    pub reader_ids: Vec<u32>,
     pub forum_id: u16,
     pub year: u16,
     pub duration_sec: u32,
@@ -142,8 +212,11 @@ pub struct CatalogBookView {
     pub info_hash_hex: String,
     pub title: String,
     pub author: String,
+    pub author_ids: Vec<u32>,
     pub reader: String,
+    pub reader_ids: Vec<u32>,
     pub forum: String,
+    pub forum_id: u16,
     pub year: u16,
     pub duration_sec: u32,
     pub size_bytes: u64,
@@ -343,6 +416,8 @@ pub fn recover_store(dir: &Path) -> Result<Option<StoreMeta>, CatalogError> {
     trim("authors.idx", (meta.author_count as u64 + 1) * 4)?;
     trim("readers.idx", (meta.reader_count as u64 + 1) * 4)?;
     trim("forums.idx", (meta.forum_count as u64 + 1) * 4)?;
+    trim("book_authors.bin", meta.author_links_count as u64 * 4)?;
+    trim("book_readers.bin", meta.reader_links_count as u64 * 4)?;
     Ok(Some(meta))
 }
 
@@ -357,6 +432,8 @@ pub fn import_snapshot_to_store(dir: &Path, snap: &CatalogSnapshot) -> Result<St
     let mut desc_buf: Vec<u8> = Vec::new();
     let mut search_buf: Vec<u8> = Vec::new();
     let mut search_idx: Vec<u32> = Vec::with_capacity(snap.books.len() + 1);
+    let mut author_links: Vec<u32> = Vec::new();
+    let mut reader_links: Vec<u32> = Vec::new();
     search_idx.push(0);
 
     for item in &snap.books {
@@ -369,17 +446,20 @@ pub fn import_snapshot_to_store(dir: &Path, snap: &CatalogSnapshot) -> Result<St
         let desc_len = item.description.len().min(u16::MAX as usize) as u16;
         desc_buf.extend_from_slice(&item.description[..desc_len as usize]);
 
-        let astr = snap.authors.get(item.author_id as usize).map(|s| s.as_str()).unwrap_or("");
-        let rstr = snap.readers.get(item.reader_id as usize).map(|s| s.as_str()).unwrap_or("");
+        let astr = format_person_list(&item.author_ids, &snap.authors, "");
+        let rstr = format_person_list(&item.reader_ids, &snap.readers, "");
         let sline = normalize_search_text(&format!("{}\t{}\t{}\0", astr, item.title, rstr));
         search_buf.extend_from_slice(sline.as_bytes());
         search_idx.push(search_buf.len() as u32);
 
+        let author_ref = pack_person_ref(&item.author_ids, &mut author_links);
+        let reader_ref = pack_person_ref(&item.reader_ids, &mut reader_links);
+
         books_buf.push(BookRecord {
             size_bytes: item.size_bytes,
             id: item.id,
-            author_id: item.author_id,
-            reader_id: item.reader_id,
+            author_id: author_ref,
+            reader_id: reader_ref,
             duration_sec: item.duration_sec,
             title_offset,
             desc_offset,
@@ -399,6 +479,8 @@ pub fn import_snapshot_to_store(dir: &Path, snap: &CatalogSnapshot) -> Result<St
     fs::write(dir.join("desc.bin"), &desc_buf)?;
     fs::write(dir.join("search.bin"), &search_buf)?;
     fs::write(dir.join("search.idx"), bytemuck::cast_slice(&search_idx))?;
+    fs::write(dir.join("book_authors.bin"), bytemuck::cast_slice(&author_links))?;
+    fs::write(dir.join("book_readers.bin"), bytemuck::cast_slice(&reader_links))?;
     rebuild_rank_file(dir, &books_buf)?;
 
     let meta = StoreMeta {
@@ -412,6 +494,8 @@ pub fn import_snapshot_to_store(dir: &Path, snap: &CatalogSnapshot) -> Result<St
         titles_bytes: titles_buf.len() as u64,
         search_bytes: search_buf.len() as u64,
         desc_bytes: desc_buf.len() as u64,
+        author_links_count: author_links.len() as u32,
+        reader_links_count: reader_links.len() as u32,
     };
     let tmp = dir.join("meta.tmp");
     {
@@ -429,6 +513,8 @@ pub struct MappedCatalog {
     search_mmap: Option<Mmap>,
     search_idx_mmap: Option<Mmap>,
     rank_mmap: Option<Mmap>,
+    author_links_mmap: Option<Mmap>,
+    reader_links_mmap: Option<Mmap>,
     authors: Vec<String>,
     readers: Vec<String>,
     forums: Vec<String>,
@@ -457,6 +543,8 @@ impl MappedCatalog {
             search_mmap: map_if_nonempty(&store_dir.join("search.bin"))?,
             search_idx_mmap: map_if_nonempty(&store_dir.join("search.idx"))?,
             rank_mmap: map_if_nonempty(&store_dir.join("rank.bin"))?,
+            author_links_mmap: map_if_nonempty(&store_dir.join("book_authors.bin"))?,
+            reader_links_mmap: map_if_nonempty(&store_dir.join("book_readers.bin"))?,
             authors: read_str_table(store_dir, "authors", meta.author_count as usize)?,
             readers: read_str_table(store_dir, "readers", meta.reader_count as usize)?,
             forums: read_str_table(store_dir, "forums", meta.forum_count as usize)?,
@@ -482,6 +570,18 @@ impl MappedCatalog {
     fn search_offsets(&self) -> &[u32] {
         self.search_idx_mmap.as_deref().map(bytemuck::cast_slice).unwrap_or(&[])
     }
+    #[inline]
+    fn author_links(&self) -> &[u32] {
+        self.author_links_mmap.as_deref().map(bytemuck::cast_slice).unwrap_or(&[])
+    }
+    #[inline]
+    fn reader_links(&self) -> &[u32] {
+        self.reader_links_mmap.as_deref().map(bytemuck::cast_slice).unwrap_or(&[])
+    }
+
+    pub fn authors_list(&self) -> &[String] { &self.authors }
+    pub fn readers_list(&self) -> &[String] { &self.readers }
+    pub fn forums_list(&self) -> &[String] { &self.forums }
 
     pub fn len(&self) -> usize { self.rank().len() }
     pub fn is_empty(&self) -> bool { self.rank().is_empty() }
@@ -511,12 +611,17 @@ impl MappedCatalog {
             }
             None => String::new(),
         };
-        let author = self.authors.get(rec.author_id as usize).cloned().unwrap_or_else(|| "Неизвестный автор".to_string());
-        let reader = self.readers.get(rec.reader_id as usize).cloned().unwrap_or_default();
+        let mut abuf = [0u32; 1];
+        let aids = unpack_person_ref(rec.author_id, self.author_links(), &mut abuf);
+        let author = format_person_list(aids, &self.authors, "Неизвестный автор");
+        let mut rbuf = [0u32; 1];
+        let rids = unpack_person_ref(rec.reader_id, self.reader_links(), &mut rbuf);
+        let reader = format_person_list(rids, &self.readers, "");
         let forum = self.forums.get(rec.forum_id as usize).cloned().unwrap_or_default();
         Some(CatalogBookView {
             index: rank_pos, id: rec.id, info_hash: rec.info_hash, info_hash_hex: hex::encode(rec.info_hash),
-            title, author, reader, forum, year: rec.year(), duration_sec: rec.duration_sec, size_bytes: rec.size_bytes,
+            title, author, author_ids: aids.to_vec(), reader, reader_ids: rids.to_vec(), forum, forum_id: rec.forum_id,
+            year: rec.year(), duration_sec: rec.duration_sec, size_bytes: rec.size_bytes,
             codec: rec.codec(), bitrate_kbps: rec.bitrate_kbps(), seeders: rec.seeders, rating: rec.rating,
             description: self.get_book_description(rank_pos),
         })
@@ -544,6 +649,53 @@ impl MappedCatalog {
                 if !finders.iter().all(|f| f.find(hay).is_some()) { continue; }
             }
             results.push(rank_pos as u32);
+        }
+        results
+    }
+
+    pub fn search_by_author_id(&self, author_id: u32, codec_filter: u8, min_seeders: u16) -> Vec<u32> {
+        let books = self.books();
+        let alinks = self.author_links();
+        let mut results = Vec::new();
+        for (rank_pos, &idx) in self.rank().iter().enumerate() {
+            let Some(rec) = books.get(idx as usize) else { continue };
+            if rec.is_deleted() { continue; }
+            if codec_filter != 0 && rec.codec() != codec_filter { continue; }
+            if min_seeders > 0 && rec.seeders < min_seeders { continue; }
+            if person_ref_contains(rec.author_id, alinks, author_id) {
+                results.push(rank_pos as u32);
+            }
+        }
+        results
+    }
+
+    pub fn search_by_reader_id(&self, reader_id: u32, codec_filter: u8, min_seeders: u16) -> Vec<u32> {
+        let books = self.books();
+        let rlinks = self.reader_links();
+        let mut results = Vec::new();
+        for (rank_pos, &idx) in self.rank().iter().enumerate() {
+            let Some(rec) = books.get(idx as usize) else { continue };
+            if rec.is_deleted() { continue; }
+            if codec_filter != 0 && rec.codec() != codec_filter { continue; }
+            if min_seeders > 0 && rec.seeders < min_seeders { continue; }
+            if person_ref_contains(rec.reader_id, rlinks, reader_id) {
+                results.push(rank_pos as u32);
+            }
+        }
+        results
+    }
+
+    pub fn search_by_forum_id(&self, forum_id: u16, codec_filter: u8, min_seeders: u16) -> Vec<u32> {
+        let books = self.books();
+        let mut results = Vec::new();
+        for (rank_pos, &idx) in self.rank().iter().enumerate() {
+            let Some(rec) = books.get(idx as usize) else { continue };
+            if rec.is_deleted() { continue; }
+            if codec_filter != 0 && rec.codec() != codec_filter { continue; }
+            if min_seeders > 0 && rec.seeders < min_seeders { continue; }
+            if rec.forum_id == forum_id {
+                results.push(rank_pos as u32);
+            }
         }
         results
     }
@@ -676,15 +828,47 @@ pub fn apply_delta_to_store(dir: &Path, delta: &DeltaPackage) -> Result<StoreMet
     let mut titles_file = OpenOptions::new().append(true).open(dir.join("titles.bin"))?;
     let mut desc_file = OpenOptions::new().append(true).open(dir.join("desc.bin"))?;
     let mut search_file = OpenOptions::new().append(true).open(dir.join("search.bin"))?;
+    let mut author_links_file = OpenOptions::new().create(true).append(true).open(dir.join("book_authors.bin"))?;
+    let mut reader_links_file = OpenOptions::new().create(true).append(true).open(dir.join("book_readers.bin"))?;
     let mut search_idx_bytes = fs::read(dir.join("search.idx"))?;
     let mut new_search_offsets: Vec<u32> = Vec::with_capacity(delta.added_books.len());
     let mut new_records: Vec<BookRecord> = Vec::with_capacity(delta.added_books.len());
+    let mut new_author_links: Vec<u32> = Vec::new();
+    let mut new_reader_links: Vec<u32> = Vec::new();
+    let base_al = meta.author_links_count as usize;
+    let base_rl = meta.reader_links_count as usize;
     let (mut cur_t, mut cur_d, mut cur_s) = (meta.titles_bytes as u32, meta.desc_bytes as u32, meta.search_bytes as u32);
 
     for item in &delta.added_books {
-        let aid = if item.author_id == u32::MAX { u32::MAX } else { *author_remap.get(item.author_id as usize).unwrap_or(&u32::MAX) };
-        let rid = if item.reader_id == u32::MAX { u32::MAX } else { *reader_remap.get(item.reader_id as usize).unwrap_or(&u32::MAX) };
+        let mapped_a: Vec<u32> = item.author_ids.iter()
+            .filter_map(|&id| author_remap.get(id as usize).copied())
+            .collect();
+        let mapped_r: Vec<u32> = item.reader_ids.iter()
+            .filter_map(|&id| reader_remap.get(id as usize).copied())
+            .collect();
         let fid = if item.forum_id == u16::MAX { u16::MAX } else { *forum_remap.get(item.forum_id as usize).unwrap_or(&u16::MAX) };
+
+        let author_ref = match mapped_a.len() {
+            0 => NONE_PERSON,
+            1 => mapped_a[0] & !MULTI_FLAG,
+            _ => {
+                let count = mapped_a.len().min(MAX_MULTI_COUNT);
+                let offset = base_al + new_author_links.len();
+                new_author_links.extend_from_slice(&mapped_a[..count]);
+                MULTI_FLAG | ((count as u32) << 24) | ((offset as u32) & 0x00FF_FFFF)
+            }
+        };
+        let reader_ref = match mapped_r.len() {
+            0 => NONE_PERSON,
+            1 => mapped_r[0] & !MULTI_FLAG,
+            _ => {
+                let count = mapped_r.len().min(MAX_MULTI_COUNT);
+                let offset = base_rl + new_reader_links.len();
+                new_reader_links.extend_from_slice(&mapped_r[..count]);
+                MULTI_FLAG | ((count as u32) << 24) | ((offset as u32) & 0x00FF_FFFF)
+            }
+        };
+
         let tb = item.title.as_bytes();
         let tl = tb.len().min(u16::MAX as usize) as u16;
         titles_file.write_all(&tb[..tl as usize])?;
@@ -692,17 +876,17 @@ pub fn apply_delta_to_store(dir: &Path, delta: &DeltaPackage) -> Result<StoreMet
         let dl = item.description.len().min(u16::MAX as usize) as u16;
         desc_file.write_all(&item.description[..dl as usize])?;
         let doff = cur_d; cur_d += dl as u32;
-        let astr = authors.get(aid as usize).map(|s| s.as_str()).unwrap_or("");
-        let rstr = readers.get(rid as usize).map(|s| s.as_str()).unwrap_or("");
+        let astr = format_person_list(&mapped_a, &authors, "");
+        let rstr = format_person_list(&mapped_r, &readers, "");
         let sline = normalize_search_text(&format!("{}\t{}\t{}\0", astr, item.title, rstr));
         search_file.write_all(sline.as_bytes())?;
         cur_s += sline.len() as u32;
         new_search_offsets.push(cur_s);
         let rec = BookRecord {
-            size_bytes: item.size_bytes, id: item.id, author_id: aid, reader_id: rid, duration_sec: item.duration_sec,
+            size_bytes: item.size_bytes, id: item.id, author_id: author_ref, reader_id: reader_ref, duration_sec: item.duration_sec,
             title_offset: toff, desc_offset: doff, info_hash: item.info_hash, forum_id: fid, year_offset: if item.year > 1900 { (item.year - 1900).min(255) as u8 } else { 0 },
             bitrate_codec: BookRecord::pack_bitrate_codec(item.bitrate_kbps, item.codec), seeders: item.seeders,
-            title_len: tl, desc_len: dl, rating: item.rating, 
+            title_len: tl, desc_len: dl, rating: item.rating,
         };
         new_records.push(rec); records.push(rec);
     }
@@ -710,7 +894,14 @@ pub fn apply_delta_to_store(dir: &Path, delta: &DeltaPackage) -> Result<StoreMet
         books_file.seek(SeekFrom::End(0))?;
         books_file.write_all(bytemuck::cast_slice(&new_records))?;
     }
+    if !new_author_links.is_empty() {
+        author_links_file.write_all(bytemuck::cast_slice(&new_author_links))?;
+    }
+    if !new_reader_links.is_empty() {
+        reader_links_file.write_all(bytemuck::cast_slice(&new_reader_links))?;
+    }
     books_file.sync_all()?; titles_file.sync_all()?; desc_file.sync_all()?; search_file.sync_all()?;
+    author_links_file.sync_all()?; reader_links_file.sync_all()?;
     if !new_search_offsets.is_empty() {
         search_idx_bytes.extend_from_slice(bytemuck::cast_slice(&new_search_offsets));
         fs::write(dir.join("search.idx"), &search_idx_bytes)?;
@@ -725,6 +916,8 @@ pub fn apply_delta_to_store(dir: &Path, delta: &DeltaPackage) -> Result<StoreMet
     meta.titles_bytes = cur_t as u64;
     meta.search_bytes = cur_s as u64;
     meta.desc_bytes = cur_d as u64;
+    meta.author_links_count = (base_al + new_author_links.len()) as u32;
+    meta.reader_links_count = (base_rl + new_reader_links.len()) as u32;
     let tmp = dir.join("meta.tmp");
     { let mut f = File::create(&tmp)?; f.write_all(bytemuck::bytes_of(&meta))?; f.sync_all()?; }
     fs::rename(&tmp, dir.join("meta.bin"))?;
@@ -767,11 +960,23 @@ impl AbidxBuilder {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn add_book(&mut self, id: u32, info_hash: [u8; 20], title: &str, author: &str, reader: &str, forum: &str, year: u16, duration_sec: u32, size_bytes: u64, codec: u8, bitrate_kbps: u16, seeders: u16, rating: u8) {
-        let author_id = Self::intern_u32(&mut self.author_map, &mut self.authors, author);
-        let reader_id = Self::intern_u32(&mut self.reader_map, &mut self.readers, reader);
+        let a = if author.trim().is_empty() { Vec::new() } else { vec![author] };
+        let r = if reader.trim().is_empty() { Vec::new() } else { vec![reader] };
+        self.add_book_multi(id, info_hash, title, &a, &r, forum, year, duration_sec, size_bytes, codec, bitrate_kbps, seeders, rating);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_book_multi(&mut self, id: u32, info_hash: [u8; 20], title: &str, authors: &[&str], readers: &[&str], forum: &str, year: u16, duration_sec: u32, size_bytes: u64, codec: u8, bitrate_kbps: u16, seeders: u16, rating: u8) {
+        let author_ids: Vec<u32> = authors.iter()
+            .map(|a| Self::intern_u32(&mut self.author_map, &mut self.authors, a))
+            .filter(|&id| id != u32::MAX)
+            .collect();
+        let reader_ids: Vec<u32> = readers.iter()
+            .map(|r| Self::intern_u32(&mut self.reader_map, &mut self.readers, r))
+            .filter(|&id| id != u32::MAX)
+            .collect();
         let forum_id = Self::intern_u16(&mut self.forum_map, &mut self.forums, forum);
         self.books.push(NetBookItem {
-            id, info_hash, title: title.trim().to_string(), author_id, reader_id, forum_id, year,
+            id, info_hash, title: title.trim().to_string(), author_ids, reader_ids, forum_id, year,
             duration_sec, size_bytes, codec, bitrate_kbps, seeders, rating, description: Vec::new(),
         });
     }
@@ -799,6 +1004,77 @@ pub fn pack_and_sign_abidx(snap: &CatalogSnapshot, signing_key: &ed25519_dalek::
     raw.extend_from_slice(&header);
     raw.extend_from_slice(&payload);
     Ok(zstd::bulk::compress(&raw, zstd_level)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use rand::rngs::OsRng;
+
+    #[test]
+    fn test_v4_multi_author_reader_and_id_search() {
+        let mut b = AbidxBuilder::new();
+        b.add_book_multi(
+            1, [1u8; 20], "Понедельник начинается в субботу",
+            &["Стругацкий Аркадий", "Стругацкий Борис"],
+            &["Чонишвили Сергей", "Клюквин Александр"],
+            "Фантастика", 1965, 36000, 100_000_000, 1, 64, 15, 90,
+        );
+        b.add_book(
+            2, [2u8; 20], "Трудно быть богом",
+            "Стругацкий Аркадий", "Клюквин Александр",
+            "Фантастика", 1964, 30000, 90_000_000, 3, 128, 10, 85,
+        );
+        b.add_book_multi(
+            3, [3u8; 20], "Без автора",
+            &[], &[], "Разное", 2020, 1000, 10_000_000, 1, 48, 5, 50,
+        );
+
+        let snap = b.build();
+        let sk = SigningKey::generate(&mut OsRng);
+        let pk = sk.verifying_key().to_bytes();
+        let pkt = pack_and_sign_abidx(&snap, &sk, 3).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("abidx_v4_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let zst = dir.join("test.abidx.zst");
+        fs::write(&zst, &pkt).unwrap();
+
+        let cat = load_catalog_from_source(&zst, &dir, Some(&pk)).unwrap();
+        assert_eq!(cat.len(), 3);
+
+        // Highest rated book is id=1 (rating 90)
+        let b1 = cat.get_book(0).unwrap();
+        assert_eq!(b1.id, 1);
+        assert_eq!(b1.author, "Стругацкий Аркадий, Стругацкий Борис");
+        assert_eq!(b1.author_ids.len(), 2);
+        assert_eq!(b1.reader, "Чонишвили Сергей, Клюквин Александр");
+        assert_eq!(b1.reader_ids.len(), 2);
+
+        // Book without author/reader
+        let b3 = cat.get_book(2).unwrap();
+        assert_eq!(b3.id, 3);
+        assert_eq!(b3.author, "Неизвестный автор");
+        assert!(b3.author_ids.is_empty());
+        assert_eq!(b3.reader, "");
+        assert!(b3.reader_ids.is_empty());
+
+        // Search by second co-author (Борис) finds only book 1
+        let boris_id = b1.author_ids[1];
+        assert_eq!(cat.search_by_author_id(boris_id, 0, 1).len(), 1);
+        // Search by first co-author (Аркадий) finds both book 1 and book 2
+        let arkady_id = b1.author_ids[0];
+        assert_eq!(cat.search_by_author_id(arkady_id, 0, 1).len(), 2);
+        // Search by co-reader (Клюквин) finds both book 1 and book 2
+        let kl_id = b1.reader_ids[1];
+        assert_eq!(cat.search_by_reader_id(kl_id, 0, 1).len(), 2);
+        // SIMD text search finds co-author
+        assert_eq!(cat.search("борис понедельник", 0, 1).len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 
