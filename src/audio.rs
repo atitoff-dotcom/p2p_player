@@ -182,6 +182,7 @@ fn decoder_loop(
     let mut sleep_mode = SleepTimerMode::Off;
     let mut sleep_rem_ms: u64 = 0;
     let mut last_sleep_tick = Instant::now();
+    let mut draining_eof = false;
 
     let handle_cmd = |cmd: AudioCmd,
                       cur_book: &mut Option<BookEntry>,
@@ -377,8 +378,32 @@ fn decoder_loop(
             }
         }
 
+        if draining_eof {
+            if cur_book.is_none() || open_track.is_some() {
+                draining_eof = false;
+            } else if prod.occupied_len() == 0 {
+                draining_eof = false;
+                is_playing.store(false, Ordering::SeqCst);
+                track_idx = 0;
+                track_offset_ms = 0;
+                current_pos_ms = 0;
+                pos_atomic.store(0, Ordering::SeqCst);
+                persist_state(&books_dir, &mut progress_cache, &cur_book, 0, 0, speed, true);
+                last_save = Instant::now();
+                update_snapshot(&snapshot, &cur_book, 0, 0, false, speed);
+                crate::android_media::sync_playback_state(false, 0, speed);
+                continue;
+            } else {
+                if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(50)) {
+                    handle_cmd(cmd, &mut cur_book, &mut track_idx, &mut track_offset_ms, &mut current_pos_ms, &mut open_track, &mut speed, &mut loudnorm, &mut wsola, &mut books_dir, &mut progress_cache, &mut last_save, &mut sleep_mode, &mut sleep_rem_ms, &mut last_sleep_tick, prod.occupied_len());
+                }
+                continue;
+            }
+        }
+
         if prod.occupied_len() >= 880_000 {
-            if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(500)) {
+            let wait_ms = if sleep_mode != SleepTimerMode::Off && sleep_rem_atomic.load(Ordering::Relaxed) <= 6000 { 50 } else { 500 };
+            if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(wait_ms)) {
                 handle_cmd(cmd, &mut cur_book, &mut track_idx, &mut track_offset_ms, &mut current_pos_ms, &mut open_track, &mut speed, &mut loudnorm, &mut wsola, &mut books_dir, &mut progress_cache, &mut last_save, &mut sleep_mode, &mut sleep_rem_ms, &mut last_sleep_tick, prod.occupied_len());
             }
             continue;
@@ -404,28 +429,42 @@ fn decoder_loop(
 
             let pkt = match pkt_res {
                 Ok(p) => p,
-                Err(_) => {
-                    if let Some(book) = &cur_book {
-                        if track_idx + 1 < book.tracks.len() {
-                            track_offset_ms += book.tracks[track_idx].duration_ms;
-                            track_idx += 1;
-                            if let Some(next_tr) = open_track_at(book, track_idx, 0) {
-                                open_track = Some(next_tr);
-                                continue;
+                Err(e) => {
+                    let is_eof = matches!(&e, symphonia::core::errors::Error::IoError(ioe) if ioe.kind() == std::io::ErrorKind::UnexpectedEof);
+                    if is_eof {
+                        if let Some(book) = &cur_book {
+                            if track_idx + 1 < book.tracks.len() {
+                                track_offset_ms += book.tracks[track_idx].duration_ms;
+                                track_idx += 1;
+                                if let Some(next_tr) = open_track_at(book, track_idx, 0) {
+                                    open_track = Some(next_tr);
+                                    continue;
+                                }
+                                android_log(&format!("decoder_loop: failed to open next track {}", track_idx));
+                                is_playing.store(false, Ordering::SeqCst);
+                                let pos_now = audible_pos_ms(current_pos_ms, prod.occupied_len(), dev_rate, speed);
+                                persist_state(&books_dir, &mut progress_cache, &cur_book, track_idx, pos_now, speed, false);
+                                last_save = Instant::now();
+                                update_snapshot(&snapshot, &cur_book, track_idx, pos_now, false, speed);
+                                crate::android_media::sync_playback_state(false, pos_now, speed);
+                                open_track = None;
+                                break;
                             }
                         }
+                        open_track = None;
+                        draining_eof = true;
+                        break;
+                    } else {
+                        android_log(&format!("decoder_loop: read error: {}", e));
+                        is_playing.store(false, Ordering::SeqCst);
+                        let pos_now = audible_pos_ms(current_pos_ms, prod.occupied_len(), dev_rate, speed);
+                        persist_state(&books_dir, &mut progress_cache, &cur_book, track_idx, pos_now, speed, false);
+                        last_save = Instant::now();
+                        update_snapshot(&snapshot, &cur_book, track_idx, pos_now, false, speed);
+                        crate::android_media::sync_playback_state(false, pos_now, speed);
+                        open_track = None;
+                        break;
                     }
-                    is_playing.store(false, Ordering::SeqCst);
-                    track_idx = 0;
-                    track_offset_ms = 0;
-                    current_pos_ms = 0;
-                    pos_atomic.store(0, Ordering::SeqCst);
-                    persist_state(&books_dir, &mut progress_cache, &cur_book, 0, 0, speed, true);
-                    last_save = Instant::now();
-                    update_snapshot(&snapshot, &cur_book, 0, 0, false, speed);
-                    crate::android_media::sync_playback_state(false, 0, speed);
-                    open_track = None;
-                    break;
                 }
             };
 
@@ -451,8 +490,7 @@ fn decoder_loop(
                                 for i in 0..decoded_samples {
                                     let l = pcm_buf[i * ch];
                                     let r = if ch > 1 { pcm_buf[i * ch + 1] } else { l };
-                                    let _ = prod.try_push(l);
-                                    let _ = prod.try_push(r);
+                                    if prod.vacant_len() >= 2 { let _ = prod.push_slice(&[l, r]); }
                                 }
                             } else {
                                 for i in 0..decoded_samples {
@@ -460,31 +498,38 @@ fn decoder_loop(
                                     let r = if ch > 1 { pcm_buf[i * ch + 1] } else { l };
                                     wsola.push_stereo_frame(l, r);
                                 }
-                                for &sample in wsola.process(speed) {
-                                    let _ = prod.try_push(sample);
+                                for pair in wsola.process(speed).chunks_exact(2) {
+                                    if prod.vacant_len() >= 2 { let _ = prod.push_slice(pair); }
                                 }
                             }
                         } else {
                             let out_len = ((decoded_samples as u64 * dev_rate as u64) / 48000) as usize;
-                            if !use_wsola {
-                                for j in 0..out_len {
-                                    let idx0 = ((j as u64 * 48000) / dev_rate as u64) as usize;
-                                    let idx0 = idx0.min(decoded_samples.saturating_sub(1));
-                                    let l = pcm_buf[idx0 * ch];
-                                    let r = if ch > 1 { pcm_buf[idx0 * ch + 1] } else { l };
-                                    let _ = prod.try_push(l);
-                                    let _ = prod.try_push(r);
-                                }
-                            } else {
-                                for j in 0..out_len {
-                                    let idx0 = ((j as u64 * 48000) / dev_rate as u64) as usize;
-                                    let idx0 = idx0.min(decoded_samples.saturating_sub(1));
-                                    let l = pcm_buf[idx0 * ch];
-                                    let r = if ch > 1 { pcm_buf[idx0 * ch + 1] } else { l };
+                            let step = 48000.0f64 / (dev_rate as f64);
+                            let last = decoded_samples.saturating_sub(1);
+                            for j in 0..out_len {
+                                let pos = (j as f64) * step;
+                                let idx0 = (pos as usize).min(last);
+                                let idx1 = (idx0 + 1).min(last);
+                                let frac = (pos - idx0 as f64) as f32;
+                                let l0 = pcm_buf[idx0 * ch];
+                                let l1 = pcm_buf[idx1 * ch];
+                                let l = l0 + (l1 - l0) * frac;
+                                let r = if ch > 1 {
+                                    let r0 = pcm_buf[idx0 * ch + 1];
+                                    let r1 = pcm_buf[idx1 * ch + 1];
+                                    r0 + (r1 - r0) * frac
+                                } else {
+                                    l
+                                };
+                                if !use_wsola {
+                                    if prod.vacant_len() >= 2 { let _ = prod.push_slice(&[l, r]); }
+                                } else {
                                     wsola.push_stereo_frame(l, r);
                                 }
-                                for &sample in wsola.process(speed) {
-                                    let _ = prod.try_push(sample);
+                            }
+                            if use_wsola {
+                                for pair in wsola.process(speed).chunks_exact(2) {
+                                    if prod.vacant_len() >= 2 { let _ = prod.push_slice(pair); }
                                 }
                             }
                         }
@@ -508,7 +553,7 @@ fn decoder_loop(
                                     pcm_buf.resize(samples.len(), 0.0);
                                 }
                                 pcm_buf[..samples.len()].copy_from_slice(samples);
-                                loudnorm.process_48k(&mut pcm_buf[..samples.len()], num_frames, ch);
+                                loudnorm.process_with_rate(&mut pcm_buf[..samples.len()], num_frames, ch, tr.sample_rate);
 
                                 let pkt_ms = if let Some(tb) = tr.time_base {
                                     let time = tb.calc_time(pkt.ts);
@@ -531,8 +576,7 @@ fn decoder_loop(
                                         for i in 0..num_frames {
                                             let l = pcm_buf[i * ch];
                                             let r = if ch > 1 { pcm_buf[i * ch + 1] } else { l };
-                                            let _ = prod.try_push(l);
-                                            let _ = prod.try_push(r);
+                                            if prod.vacant_len() >= 2 { let _ = prod.push_slice(&[l, r]); }
                                         }
                                     } else {
                                         for i in 0..num_frames {
@@ -540,31 +584,38 @@ fn decoder_loop(
                                             let r = if ch > 1 { pcm_buf[i * ch + 1] } else { l };
                                             wsola.push_stereo_frame(l, r);
                                         }
-                                        for &sample in wsola.process(speed) {
-                                            let _ = prod.try_push(sample);
+                                        for pair in wsola.process(speed).chunks_exact(2) {
+                                            if prod.vacant_len() >= 2 { let _ = prod.push_slice(pair); }
                                         }
                                     }
                                 } else {
                                     let out_len = ((num_frames as u64 * dev_rate as u64) / in_rate as u64) as usize;
-                                    if !use_wsola {
-                                        for j in 0..out_len {
-                                            let idx0 = ((j as u64 * in_rate as u64) / dev_rate as u64) as usize;
-                                            let idx0 = idx0.min(num_frames.saturating_sub(1));
-                                            let l = pcm_buf[idx0 * ch];
-                                            let r = if ch > 1 { pcm_buf[idx0 * ch + 1] } else { l };
-                                            let _ = prod.try_push(l);
-                                            let _ = prod.try_push(r);
-                                        }
-                                    } else {
-                                        for j in 0..out_len {
-                                            let idx0 = ((j as u64 * in_rate as u64) / dev_rate as u64) as usize;
-                                            let idx0 = idx0.min(num_frames.saturating_sub(1));
-                                            let l = pcm_buf[idx0 * ch];
-                                            let r = if ch > 1 { pcm_buf[idx0 * ch + 1] } else { l };
+                                    let step = (in_rate as f64) / (dev_rate as f64);
+                                    let last = num_frames.saturating_sub(1);
+                                    for j in 0..out_len {
+                                        let pos = (j as f64) * step;
+                                        let idx0 = (pos as usize).min(last);
+                                        let idx1 = (idx0 + 1).min(last);
+                                        let frac = (pos - idx0 as f64) as f32;
+                                        let l0 = pcm_buf[idx0 * ch];
+                                        let l1 = pcm_buf[idx1 * ch];
+                                        let l = l0 + (l1 - l0) * frac;
+                                        let r = if ch > 1 {
+                                            let r0 = pcm_buf[idx0 * ch + 1];
+                                            let r1 = pcm_buf[idx1 * ch + 1];
+                                            r0 + (r1 - r0) * frac
+                                        } else {
+                                            l
+                                        };
+                                        if !use_wsola {
+                                            if prod.vacant_len() >= 2 { let _ = prod.push_slice(&[l, r]); }
+                                        } else {
                                             wsola.push_stereo_frame(l, r);
                                         }
-                                        for &sample in wsola.process(speed) {
-                                            let _ = prod.try_push(sample);
+                                    }
+                                    if use_wsola {
+                                        for pair in wsola.process(speed).chunks_exact(2) {
+                                            if prod.vacant_len() >= 2 { let _ = prod.push_slice(pair); }
                                         }
                                     }
                                 }

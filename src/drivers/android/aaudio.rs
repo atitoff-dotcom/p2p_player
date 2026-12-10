@@ -132,6 +132,11 @@ impl AudioDriver for AAudioDriver {
                 return None;
             }
             let fmt = ndk_sys::AAudioStream_getFormat(stream);
+            if fmt != ndk_sys::AAUDIO_FORMAT_PCM_FLOAT && fmt != ndk_sys::AAUDIO_FORMAT_PCM_I16 {
+                android_log(&format!("AAudio unsupported format: {}", fmt));
+                ndk_sys::AAudioStream_close(stream);
+                return None;
+            }
             self.is_i16 = fmt == ndk_sys::AAUDIO_FORMAT_PCM_I16;
             let burst = ndk_sys::AAudioStream_getFramesPerBurst(stream);
             let cap = ndk_sys::AAudioStream_getBufferCapacityInFrames(stream);
@@ -176,9 +181,12 @@ impl Drop for AAudioDriver {
 
 pub fn start_aaudio_output(mut cons: HeapCons<f32>, is_playing: Arc<AtomicBool>, clear_rb: Arc<AtomicBool>, volume_bits: Arc<AtomicU32>) -> AudioOutputStream {
     let mut driver = AAudioDriver::new();
-    let Some(rate) = driver.open() else {
-        android_log("ERROR: AAudio could not be started!");
-        return AudioOutputStream::new(48000, None);
+    let rate = match driver.open() {
+        Some(r) => r,
+        None => {
+            android_log("WARN: AAudio initial open failed; will retry on Play");
+            48000
+        }
     };
     let handle = std::thread::Builder::new().name("aaudio-out".into()).spawn(move || {
         unsafe {

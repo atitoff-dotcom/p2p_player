@@ -9,7 +9,7 @@ pub struct SpeechLoudnorm {
     win_buf: [f32; 125],
     win_idx: usize,
     win_count: usize,
-    win_sum: f32,
+    win_sum: f64,
     noise_floor: f32,
     current_gain: f32,
 }
@@ -95,6 +95,10 @@ impl SpeechLoudnorm {
     }
 
     pub fn process_48k(&mut self, pcm: &mut [f32], frames: usize, channels: usize) {
+        self.process_with_rate(pcm, frames, channels, 48_000);
+    }
+
+    pub fn process_with_rate(&mut self, pcm: &mut [f32], frames: usize, channels: usize, sample_rate: u32) {
         if !self.enabled || frames == 0 || channels == 0 {
             return;
         }
@@ -121,7 +125,8 @@ impl SpeechLoudnorm {
             energy_sum += kw * kw;
         }
 
-        let frame_ms = (frames as f32) * (1000.0 / 48_000.0);
+        let sr = sample_rate.max(8_000) as f32;
+        let frame_ms = (frames as f32) * (1000.0 / sr);
         let frame_energy = (energy_sum / (frames as f32)).max(1e-12);
         let frame_lufs = -0.691 + 10.0 * frame_energy.log10();
 
@@ -138,17 +143,20 @@ impl SpeechLoudnorm {
 
         if is_speech {
             if self.win_count == self.win_buf.len() {
-                self.win_sum -= self.win_buf[self.win_idx];
+                self.win_sum -= self.win_buf[self.win_idx] as f64;
             } else {
                 self.win_count += 1;
             }
             self.win_buf[self.win_idx] = frame_energy;
-            self.win_sum += frame_energy;
+            self.win_sum += frame_energy as f64;
             self.win_idx = (self.win_idx + 1) % self.win_buf.len();
+            if self.win_idx == 0 {
+                self.win_sum = self.win_buf[..self.win_count].iter().map(|&v| v as f64).sum();
+            }
         }
 
         let desired_gain = if self.win_count > 0 {
-            let mean_energy = (self.win_sum / (self.win_count as f32)).max(1e-12);
+            let mean_energy = ((self.win_sum / (self.win_count as f64)) as f32).max(1e-12);
             let integrated_lufs = -0.691 + 10.0 * mean_energy.log10();
             let diff_db = (Self::TARGET_LUFS - integrated_lufs).clamp(Self::MIN_GAIN_DB, Self::MAX_GAIN_DB);
             let raw_gain = 10.0f32.powf(diff_db * 0.05);

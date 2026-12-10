@@ -278,16 +278,18 @@ pub fn generate_magnet(info_hash: &[u8; 20], title: &str) -> String {
         else { enc.push_str(&format!("%{:02X}", b)); }
     }
     const TRACKERS: &[&str] = &[
-        "http://t-ru.org",
-        "http://t-ru.org",
-        "http://t-ru.org",
-        "http://t-ru.org",
-        "http://retracker.local",
+        "http://bt.t-ru.org/ann",
+        "http://bt2.t-ru.org/ann",
+        "http://bt3.t-ru.org/ann",
+        "http://bt4.t-ru.org/ann",
+        "http://retracker.local/announce",
         "udp://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
-        "udp://://openbittorrent.com",
-        "udp://://desync.com",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "https://tracker.tamersunion.org:443/announce",
+        "https://tracker.gbitt.info:443/announce",
     ];
     let mut url = format!("magnet:?xt=urn:btih:{}&dn={}", hex_hash, enc);
     for tr in TRACKERS {

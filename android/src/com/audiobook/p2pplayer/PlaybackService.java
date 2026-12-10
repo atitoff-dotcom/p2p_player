@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo;
 import android.graphics.*;
 import android.media.MediaMetadata;
 import android.media.session.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 
 public class PlaybackService extends Service {
@@ -17,12 +18,36 @@ public class PlaybackService extends Service {
     private static volatile long cDur = 0L, cPos = 0L;
     private static volatile Bitmap cArt = null;
     private static volatile boolean cPlay = false;
+    private static volatile boolean cP2pActive = false;
     private static volatile float cSpeed = 1.0f;
+    private static WifiManager.MulticastLock mcastLock;
     private MediaSession session;
     private PowerManager.WakeLock wakeLock;
     static { try { System.loadLibrary("audiobook_player"); } catch (Throwable ignored) {} }
 
     public static native void nativeOnAction(int action, long arg);
+
+
+    public static synchronized void setMulticastLock(Context ctx, boolean acquire) {
+        if (ctx == null) ctx = inst;
+        if (ctx == null) return;
+        try {
+            if (acquire) {
+                if (mcastLock == null) {
+                    WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        mcastLock = wm.createMulticastLock("AudioBookP2P_UPnP");
+                        mcastLock.setReferenceCounted(false);
+                    }
+                }
+                if (mcastLock != null && !mcastLock.isHeld()) {
+                    mcastLock.acquire();
+                }
+            } else if (mcastLock != null && mcastLock.isHeld()) {
+                mcastLock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public static boolean isExternalPowerConnected(Context ctx) {
         if (ctx == null) ctx = inst;
@@ -47,6 +72,18 @@ public class PlaybackService extends Service {
         PlaybackService s = inst;
         if (s != null) s.syncMeta();
         else if (ctx != null && cPlay) startSvc(ctx);
+    }
+
+    public static void setP2pActive(Context ctx, boolean active) {
+        cP2pActive = active;
+        PlaybackService s = inst;
+        if (active) {
+            if (s != null) s.syncState();
+            else if (ctx != null) startSvc(ctx);
+        } else if (s != null) {
+            if (!cPlay) s.closeSvc();
+            else s.syncState();
+        }
     }
 
     public static void updatePlaybackState(Context ctx, boolean playing, long posMs, float speed) {
@@ -157,9 +194,10 @@ public class PlaybackService extends Service {
 
     private void syncState() {
         try {
+            boolean keepAlive = cPlay || cP2pActive;
             if (wakeLock != null) {
-                if (cPlay && !wakeLock.isHeld()) wakeLock.acquire();
-                else if (!cPlay && wakeLock.isHeld()) wakeLock.release();
+                if (keepAlive && !wakeLock.isHeld()) wakeLock.acquire();
+                else if (!keepAlive && wakeLock.isHeld()) wakeLock.release();
             }
         } catch (Throwable ignored) {}
         if (session == null) return;
@@ -180,8 +218,9 @@ public class PlaybackService extends Service {
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CH_ID) : new Notification.Builder(this);
         int smallRes = getResources().getIdentifier("ic_stat_audiobook", "drawable", getPackageName());
         if (smallRes == 0) smallRes = android.R.drawable.ic_media_play;
-        nb.setSmallIcon(smallRes).setContentTitle(cTitle).setContentText(cArtist)
-            .setContentIntent(cPi).setOngoing(cPlay).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC)
+        String subText = (!cPlay && cP2pActive) ? "Загрузка P2P..." : cArtist;
+        nb.setSmallIcon(smallRes).setContentTitle(cTitle).setContentText(subText)
+            .setContentIntent(cPi).setOngoing(cPlay || cP2pActive).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Закрыть", cmdPi(7)).build())
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_rew, "-15с", cmdPi(4)).build())
             .addAction(new Notification.Action.Builder(cPlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, cPlay ? "Пауза" : "Играть", cmdPi(3)).build())

@@ -45,11 +45,10 @@ pub fn start_cpal_output(
     volume_bits: Arc<AtomicU32>,
 ) -> AudioOutputStream {
     let init = || -> Option<AudioOutputStream> {
-        let mut driver = CpalDriver::new();
-        let sample_rate = driver.open()?;
         let host = cpal::default_host();
         let device = host.default_output_device()?;
         let def_cfg = device.default_output_config().ok()?;
+        let sample_rate = def_cfg.sample_rate().0;
         let out_channels = def_cfg.channels() as usize;
         let config = cpal::StreamConfig {
             channels: def_cfg.channels(),
@@ -68,9 +67,14 @@ pub fn start_cpal_output(
                 }
                 let vol = f32::from_bits(volume_bits.load(Ordering::Relaxed));
                 let apply_vol = (vol - 1.0).abs() > 1e-4;
+                let mut pair = [0.0f32; 2];
                 for frame in data.chunks_mut(out_channels) {
-                    let mut l = cons.try_pop().unwrap_or(0.0);
-                    let mut r = cons.try_pop().unwrap_or(l);
+                    let (mut l, mut r) = if cons.occupied_len() >= 2 {
+                        cons.pop_slice(&mut pair);
+                        (pair[0], pair[1])
+                    } else {
+                        (0.0, 0.0)
+                    };
                     if apply_vol {
                         l *= vol;
                         r *= vol;

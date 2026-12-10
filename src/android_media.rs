@@ -121,6 +121,30 @@ mod imp {
         });
     }
 
+    pub fn set_p2p_active(active: bool) {
+        with_service_class(|env, ctx, cls| {
+            env.call_static_method(
+                cls,
+                "setP2pActive",
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(ctx), JValue::Bool(if active { 1 } else { 0 })],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub fn set_multicast_lock(acquire: bool) {
+        with_service_class(|env, ctx, cls| {
+            env.call_static_method(
+                cls,
+                "setMulticastLock",
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(ctx), JValue::Bool(if acquire { 1 } else { 0 })],
+            )?;
+            Ok(())
+        });
+    }
+
     pub fn is_external_power() -> bool {
         let mut plugged = false;
         with_service_class(|env, ctx, cls| {
@@ -153,8 +177,10 @@ mod imp {
 mod imp {
     use super::*;
     pub fn sync_metadata(_book: &BookEntry, _cover_bytes: Option<&[u8]>) {}
+    pub fn set_p2p_active(_active: bool) {}
+    pub fn set_multicast_lock(_acquire: bool) {}
     pub fn is_external_power() -> bool { true }
     pub fn sync_playback_state(_is_playing: bool, _pos_ms: u64, _speed: f32) {}
 }
 
-pub use imp::{is_external_power, sync_metadata, sync_playback_state};
+pub use imp::{is_external_power, set_multicast_lock, set_p2p_active, sync_metadata, sync_playback_state};

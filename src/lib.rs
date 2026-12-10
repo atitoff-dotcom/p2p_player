@@ -16,7 +16,7 @@ use crate::catalog::{
 use crate::p2p::{P2pItemState, P2pManager};
 use std::sync::Arc;
 use crate::scanner::scan_library_dir;
-use crate::storage::{book_rel_key, load_config, load_library, load_library_progress, resolve_book_resume, save_config, save_library, AppConfig, BookEntry, BookProgress};
+use crate::storage::{book_rel_key, load_config, load_library, load_library_progress, progress_file_path, resolve_book_resume, save_config, save_library, AppConfig, BookEntry, BookProgress};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel};
 use std::any::Any;
 use std::cell::RefCell;
@@ -204,8 +204,70 @@ impl Model for LazyBookModel {
     fn as_any(&self) -> &dyn Any { self }
 }
 
+fn format_p2p_ui_state(st: Option<&crate::p2p::TorrentStatusInfo>) -> (i32, f32, String, &'static str) {
+    match st {
+        None => (0, 0.0, String::new(), "⬇ Скачать"),
+        Some(st) => match st.state {
+            P2pItemState::Queued => (1, 0.0, "Поиск пиров в DHT...".to_string(), "⏸ Пауза"),
+            P2pItemState::Downloading => {
+                let pct = (st.progress * 100.0).round() as i32;
+                let spd_str = if st.download_speed_bps >= 1_048_576 {
+                    format!("{:.1} МБ/с", st.download_speed_bps as f64 / 1_048_576.0)
+                } else {
+                    format!("{} КБ/с", st.download_speed_bps / 1024)
+                };
+                (
+                    1,
+                    st.progress,
+                    format!("Загрузка {}% • {} • Пиры: {}", pct, spd_str, st.peers_connected),
+                    "⏸ Пауза",
+                )
+            }
+            P2pItemState::Paused => {
+                let pct = (st.progress * 100.0).round() as i32;
+                (2, st.progress, format!("Пауза ({}%)", pct), "▶ Продолжить")
+            }
+            P2pItemState::Seeding => {
+                let ul_mb = st.upload_speed_bps as f64 / 1_048_576.0;
+                (
+                    3,
+                    1.0,
+                    format!("✓ Скачано • Раздача {:.1} МБ/с (пиры: {})", ul_mb, st.peers_connected),
+                    "⏸ Стоп",
+                )
+            }
+            P2pItemState::Error(ref err) => (4, st.progress, format!("Ошибка: {}", err), "↻ Повтор"),
+        },
+    }
+}
+
+fn format_catalog_meta(book: &crate::catalog::CatalogBookView) -> String {
+    format!(
+        "{} • {} • {} {}кбит • Сиды: {} • ★{}",
+        format_catalog_duration(book.duration_sec),
+        format_catalog_size(book.size_bytes),
+        codec_label(book.codec),
+        book.bitrate_kbps,
+        book.seeders,
+        book.rating
+    )
+}
+
+fn build_hash_index(catalog: Option<&MappedCatalog>) -> std::collections::HashMap<[u8; 20], u32> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(cat) = catalog {
+        for i in 0..cat.book_count {
+            if let Some(b) = cat.get_book(i) {
+                map.insert(b.info_hash, i);
+            }
+        }
+    }
+    map
+}
+
 struct LazyCatalogModel {
     catalog: RefCell<Option<MappedCatalog>>,
+    hash_to_index: RefCell<std::collections::HashMap<[u8; 20], u32>>,
     p2p: Arc<P2pManager>,
     filtered_indices: RefCell<Vec<u32>>,
     query: RefCell<String>,
@@ -216,8 +278,10 @@ struct LazyCatalogModel {
 
 impl LazyCatalogModel {
     fn new(catalog: Option<MappedCatalog>, p2p: Arc<P2pManager>) -> Self {
+        let hash_map = build_hash_index(catalog.as_ref());
         let m = Self {
             catalog: RefCell::new(catalog),
+            hash_to_index: RefCell::new(hash_map),
             p2p,
             filtered_indices: RefCell::new(Vec::new()),
             query: RefCell::new(String::new()),
@@ -230,6 +294,7 @@ impl LazyCatalogModel {
     }
 
     fn set_catalog(&self, catalog: Option<MappedCatalog>) {
+        *self.hash_to_index.borrow_mut() = build_hash_index(catalog.as_ref());
         *self.catalog.borrow_mut() = catalog;
         self.rebuild();
     }
@@ -266,6 +331,11 @@ impl LazyCatalogModel {
         self.catalog.borrow().as_ref()?.get_book(catalog_idx as u32)
     }
 
+    fn get_book_by_hash(&self, info_hash: &[u8; 20]) -> Option<crate::catalog::CatalogBookView> {
+        let idx = *self.hash_to_index.borrow().get(info_hash)?;
+        self.catalog.borrow().as_ref()?.get_book(idx)
+    }
+
     fn tick_refresh(&self) {
         self.notify.reset();
     }
@@ -284,46 +354,9 @@ impl Model for LazyCatalogModel {
         let cat = guard.as_ref()?;
         let book = cat.get_book(idx)?;
 
-        let meta = format!(
-            "{} • {} • {} {}кбит • Сиды: {} • ★{}",
-            format_catalog_duration(book.duration_sec),
-            format_catalog_size(book.size_bytes),
-            codec_label(book.codec),
-            book.bitrate_kbps,
-            book.seeders,
-            book.rating
-        );
-
-        let (p2p_state, progress, status_text, action_label) = match self.p2p.get_status(&book.info_hash) {
-            None => (0, 0.0, String::new(), "⬇ Скачать".to_string()),
-            Some(st) => match st.state {
-                P2pItemState::Queued => (1, 0.0, "Поиск пиров в DHT...".to_string(), "⏸ Пауза".to_string()),
-                P2pItemState::Downloading => {
-                    let pct = (st.progress * 100.0).round() as i32;
-                    let spd_mb = st.download_speed_bps as f64 / 1_048_576.0;
-                    (
-                        1,
-                        st.progress,
-                        format!("Загрузка {}% • {:.1} МБ/с • Пиры: {}", pct, spd_mb, st.peers_connected),
-                        "⏸ Пауза".to_string(),
-                    )
-                }
-                P2pItemState::Paused => {
-                    let pct = (st.progress * 100.0).round() as i32;
-                    (2, st.progress, format!("Пауза ({}%)", pct), "▶ Продолжить".to_string())
-                }
-                P2pItemState::Seeding => {
-                    let ul_mb = st.upload_speed_bps as f64 / 1_048_576.0;
-                    (
-                        3,
-                        1.0,
-                        format!("✓ Скачано • Раздача {:.1} МБ/с (пиры: {})", ul_mb, st.peers_connected),
-                        "⏸ Стоп".to_string(),
-                    )
-                }
-                P2pItemState::Error(ref err) => (4, st.progress, format!("Ошибка: {}", err), "↻ Повтор".to_string()),
-            },
-        };
+        let meta = format_catalog_meta(&book);
+        let st = self.p2p.get_status(&book.info_hash);
+        let (p2p_state, progress, status_text, _) = format_p2p_ui_state(st.as_ref());
 
         Some(UiCatalogItem {
             index: idx as i32,
@@ -331,9 +364,94 @@ impl Model for LazyCatalogModel {
             author: SharedString::from(&book.author),
             reader: SharedString::from(&book.reader),
             meta_text: SharedString::from(meta),
-            description: SharedString::from(book.description),
             status_text: SharedString::from(status_text),
-            action_label: SharedString::from(action_label),
+            progress,
+            p2p_state,
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct LazyDownloadsModel {
+    p2p: Arc<P2pManager>,
+    catalog: Rc<LazyCatalogModel>,
+    items: RefCell<Vec<crate::p2p::TorrentStatusInfo>>,
+    notify: ModelNotify,
+}
+
+impl LazyDownloadsModel {
+    fn new(p2p: Arc<P2pManager>, catalog: Rc<LazyCatalogModel>) -> Self {
+        let m = Self {
+            p2p,
+            catalog,
+            items: RefCell::new(Vec::new()),
+            notify: ModelNotify::default(),
+        };
+        m.refresh();
+        m
+    }
+
+    fn refresh(&self) -> i32 {
+        let mut list = self.p2p.all_statuses();
+        list.sort_by(|a, b| {
+            let rank = |s: &P2pItemState| match s {
+                P2pItemState::Downloading | P2pItemState::Queued => 0u8,
+                P2pItemState::Paused | P2pItemState::Error(_) => 1u8,
+                P2pItemState::Seeding => 2u8,
+            };
+            rank(&a.state).cmp(&rank(&b.state)).then_with(|| a.title.cmp(&b.title))
+        });
+        let count = list.len() as i32;
+        *self.items.borrow_mut() = list;
+        self.notify.reset();
+        count
+    }
+}
+
+impl Model for LazyDownloadsModel {
+    type Data = UiDownloadItem;
+
+    fn row_count(&self) -> usize {
+        self.items.borrow().len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let items = self.items.borrow();
+        let st = items.get(row)?;
+        let cbook = self.catalog.get_book_by_hash(&st.info_hash);
+        let (title, author, reader, meta_text, catalog_index) = if let Some(ref b) = cbook {
+            (
+                b.title.clone(),
+                b.author.clone(),
+                b.reader.clone(),
+                format_catalog_meta(b),
+                b.index as i32,
+            )
+        } else {
+            let t = if !st.title.is_empty() { st.title.clone() } else { hex::encode(&st.info_hash[..4]) };
+            let m = if st.total_bytes > 0 {
+                format!("{} / {}", format_catalog_size(st.downloaded_bytes), format_catalog_size(st.total_bytes))
+            } else {
+                String::new()
+            };
+            (t, String::new(), String::new(), m, -1)
+        };
+        let (p2p_state, progress, status_text, _) = format_p2p_ui_state(Some(st));
+        Some(UiDownloadItem {
+            info_hash: SharedString::from(hex::encode(st.info_hash)),
+            catalog_index,
+            title: SharedString::from(title),
+            author: SharedString::from(author),
+            reader: SharedString::from(reader),
+            meta_text: SharedString::from(meta_text),
+            status_text: SharedString::from(status_text),
             progress,
             p2p_state,
         })
@@ -489,6 +607,16 @@ pub unsafe extern "C" fn ndk_hash_memory(ptr: *const u8, len: usize) -> usize {
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: slint::android::AndroidApp) {
+    {
+        use tracing_subscriber::prelude::*;
+        let filter = tracing_subscriber::EnvFilter::new(
+            "info,audiobook_player=debug,librqbit=debug,librqbit_dht=debug,librqbit_tracker_comms=debug,librqbit_upnp=debug",
+        );
+        if let Ok(android_layer) = tracing_android::layer("AudioBookP2P") {
+            let _ = tracing_subscriber::registry().with(filter).with(android_layer).try_init();
+        }
+    }
+    tracing::info!("[APP] android_main started");
     let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/user/0/com.audiobook.p2pplayer/files"));
     let _ = std::fs::create_dir_all(&data_dir);
     slint::android::init(app).unwrap();
@@ -560,10 +688,22 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     }
     let cm = Rc::new(LazyCatalogModel::new(init_cat, p2p.clone()));
     ui.set_catalog_books(ModelRc::from(cm.clone()));
+    let dm = Rc::new(LazyDownloadsModel::new(p2p.clone(), cm.clone()));
+    ui.set_downloads_count(dm.refresh());
+    ui.set_download_books(ModelRc::from(dm.clone()));
 
     let eng = Rc::new(AudioEngine::new(active_dir.borrow().clone()));
     let ab: Rc<RefCell<Option<BookEntry>>> = Rc::new(RefCell::new(None));
     let lci = Rc::new(RefCell::new(usize::MAX));
+    let (scan_tx, scan_rx) = std::sync::mpsc::channel::<(PathBuf, crate::storage::LibraryCache, bool)>();
+    let spawn_bg_scan = |dir: PathBuf, lp: PathBuf, tx: std::sync::mpsc::Sender<(PathBuf, crate::storage::LibraryCache, bool)>, restore: bool| {
+        let _ = std::thread::Builder::new().name("lib-scan".into()).spawn(move || {
+            let existing = load_library(&lp);
+            let sc = scan_library_dir(&dir, existing.as_ref());
+            let _ = save_library(&lp, &sc);
+            let _ = tx.send((dir, sc, restore));
+        });
+    };
 
     {
         let dir_now = active_dir.borrow().clone();
@@ -689,7 +829,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         ui.on_picker_quick_dir(move |k| { let n = resolve_quick_dir(k.as_str()); *pd.borrow_mut() = n.clone(); if let Some(u) = uw.upgrade() { refresh_picker_ui(&u, &n); } });
     }
     {
-        let (uw, pd, ad, m, lp, e, a, c, lh, cfg_p) = (ui.as_weak(), pdir.clone(), active_dir.clone(), bm.clone(), lib_p.clone(), eng.clone(), ab.clone(), lci.clone(), left_handed_state.clone(), cfg_p.clone());
+        let (uw, pd, ad, lp, e, a, c, lh, cfg_p, p2p_c, stx) = (ui.as_weak(), pdir.clone(), active_dir.clone(), lib_p.clone(), eng.clone(), ab.clone(), lci.clone(), left_handed_state.clone(), cfg_p.clone(), p2p.clone(), scan_tx.clone());
         ui.on_picker_confirm(move || {
             let ch = pd.borrow().clone();
             if ch.as_os_str().is_empty() { return; }
@@ -701,53 +841,24 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 left_handed: *lh.borrow(),
             });
             e.send(AudioCmd::SetLibraryDir(ch.clone()));
-            let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
-            let _ = save_library(&lp, &sc);
-            let (cn, cl, cf) = m.reload(sc.books, &ch);
-            let denied = std::fs::read_dir(&ch).is_err();
-            if let Some(u) = uw.upgrade() { u.set_count_new(cn); u.set_count_listening(cl); u.set_count_finished(cf); u.set_library_access_denied(denied); }
+            p2p_c.set_downloads_dir(ch.join("P2P_Downloads"));
             *a.borrow_mut() = None;
             *c.borrow_mut() = usize::MAX;
-            let prog = load_library_progress(&ch);
-            let mut restored = false;
-            if let Some(last_key) = prog.last_book.as_deref() {
-                let found = m.books.borrow().iter().find(|b| book_rel_key(&ch, b) == last_key).cloned();
-                if let Some(b) = found {
-                    let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|ent| resolve_book_resume(&b, ent)).unwrap_or((0, 0, 1.0));
-                    if let Some(u) = uw.upgrade() {
-                        u.set_current_book_title(SharedString::from(&b.title));
-                        u.set_current_book_author(SharedString::from(&b.author));
-                        u.set_playback_speed(spd);
-                        sync_progress_ui(&u, &b, pos_ms);
-                        let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);
-                        if let Some(chap) = b.chapters.get(ch_idx) { u.set_current_chapter_title(SharedString::from(&chap.title)); }
-                        u.set_chapters(to_ui_chapters(&b, pos_ms, spd));
-                        u.set_library_dir(SharedString::from(&cs));
-                        u.set_show_folder_picker(false);
-                        u.set_active_tab(1);
-                    }
-                    *a.borrow_mut() = Some(b.clone());
-                    e.send(AudioCmd::SetSpeed(spd));
-                    e.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
-                    restored = true;
-                }
+            let denied = std::fs::read_dir(&ch).is_err();
+            if let Some(u) = uw.upgrade() {
+                u.set_library_dir(SharedString::from(cs));
+                u.set_library_access_denied(denied);
+                u.set_show_folder_picker(false);
+                u.set_active_tab(0);
             }
-            if !restored {
-                if let Some(u) = uw.upgrade() { u.set_library_dir(SharedString::from(cs)); u.set_show_folder_picker(false); u.set_active_tab(0); }
-            }
+            spawn_bg_scan(ch, lp.clone(), stx.clone(), true);
         });
     }
     {
-        let (uw, ad, m, lp) = (ui.as_weak(), active_dir.clone(), bm.clone(), lib_p.clone());
+        let (ad, lp, stx) = (active_dir.clone(), lib_p.clone(), scan_tx.clone());
         ui.on_rescan_library(move || {
             let ch = ad.borrow().clone();
-            let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
-            let _ = save_library(&lp, &sc);
-            let (cn, cl, cf) = m.reload(sc.books, &ch);
-            let denied = std::fs::read_dir(&ch).is_err();
-            if let Some(u) = uw.upgrade() { u.set_count_new(cn); u.set_count_listening(cl); u.set_count_finished(cf); u.set_library_access_denied(denied); }
+            spawn_bg_scan(ch, lp.clone(), stx.clone(), false);
         });
     }
     {
@@ -777,19 +888,236 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         ui.on_catalog_filter_changed(move |codec, only_seeds| { cm_c.set_filters(codec, only_seeds); });
     }
     {
-        let (cm_c, p2p_c) = (cm.clone(), p2p.clone());
+        let (uw, cm_c, p2p_c) = (ui.as_weak(), cm.clone(), p2p.clone());
+        ui.on_open_catalog_book_dialog(move |idx| {
+            let Some(book) = cm_c.get_book(idx) else { return; };
+            let st = p2p_c.get_status(&book.info_hash);
+            let (p2p_state, _, status_text, action_label) = format_p2p_ui_state(st.as_ref());
+            if let Some(u) = uw.upgrade() {
+                u.set_dialog_source(0);
+                u.set_dialog_catalog_index(idx);
+                u.set_dialog_book_id(-1);
+                u.set_dialog_info_hash(SharedString::from(hex::encode(book.info_hash)));
+                u.set_dialog_title(SharedString::from(&book.title));
+                u.set_dialog_author(SharedString::from(&book.author));
+                u.set_dialog_reader(SharedString::from(&book.reader));
+                u.set_dialog_meta(SharedString::from(format_catalog_meta(&book)));
+                u.set_dialog_description(SharedString::from(&book.description));
+                u.set_dialog_status(SharedString::from(status_text));
+                u.set_dialog_action_label(SharedString::from(action_label));
+                u.set_dialog_p2p_state(p2p_state);
+                u.set_dialog_is_finished(false);
+                u.set_show_book_dialog(true);
+            }
+        });
+    }
+    {
+        let (uw, cm_c, p2p_c) = (ui.as_weak(), cm.clone(), p2p.clone());
+        ui.on_open_download_book_dialog(move |hash_hex| {
+            let Ok(bytes) = hex::decode(hash_hex.as_str()) else { return; };
+            let Ok(ih) = <[u8; 20]>::try_from(bytes.as_slice()) else { return; };
+            let st = p2p_c.get_status(&ih);
+            let cbook = cm_c.get_book_by_hash(&ih);
+            let (p2p_state, _, status_text, action_label) = format_p2p_ui_state(st.as_ref());
+            let (cat_idx, title, author, reader, meta, desc) = if let Some(ref b) = cbook {
+                (
+                    b.index as i32,
+                    b.title.clone(),
+                    b.author.clone(),
+                    b.reader.clone(),
+                    format_catalog_meta(b),
+                    b.description.clone(),
+                )
+            } else {
+                let t = st.as_ref().map(|s| s.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| hash_hex.to_string());
+                let m = st.as_ref().filter(|s| s.total_bytes > 0).map(|s| {
+                    format!("{} / {}", format_catalog_size(s.downloaded_bytes), format_catalog_size(s.total_bytes))
+                }).unwrap_or_default();
+                (-1, t, String::new(), String::new(), m, String::new())
+            };
+            if let Some(u) = uw.upgrade() {
+                u.set_dialog_source(1);
+                u.set_dialog_catalog_index(cat_idx);
+                u.set_dialog_book_id(-1);
+                u.set_dialog_info_hash(hash_hex);
+                u.set_dialog_title(SharedString::from(title));
+                u.set_dialog_author(SharedString::from(author));
+                u.set_dialog_reader(SharedString::from(reader));
+                u.set_dialog_meta(SharedString::from(meta));
+                u.set_dialog_description(SharedString::from(desc));
+                u.set_dialog_status(SharedString::from(status_text));
+                u.set_dialog_action_label(SharedString::from(action_label));
+                u.set_dialog_p2p_state(p2p_state);
+                u.set_dialog_is_finished(false);
+                u.set_show_book_dialog(true);
+            }
+        });
+    }
+    {
+        let (uw, bm_c, cm_c, ad) = (ui.as_weak(), bm.clone(), cm.clone(), active_dir.clone());
+        ui.on_open_library_book_dialog(move |book_id| {
+            let Some(b) = bm_c.find_book(book_id) else { return; };
+            let dir_now = ad.borrow().clone();
+            let key = book_rel_key(&dir_now, &b);
+            let prog = load_library_progress(&dir_now);
+            let (kind, prog_ratio, _) = classify_book(&b, prog.books.get(&key));
+            let is_finished = kind == BookStatusKind::Finished;
+            let status_text = match kind {
+                BookStatusKind::Finished => "✓ Прослушано".to_string(),
+                BookStatusKind::Listening => format!("Прослушано {}%", (prog_ratio * 100.0).round() as i32),
+                BookStatusKind::New => "Не начата".to_string(),
+            };
+            let size_mb = (b.tracks.iter().map(|t| t.size_bytes).sum::<u64>() / (1024 * 1024)).max(1);
+            let mut meta = format!("{} • {} МБ • Гл: {}", format_hm(b.total_duration_ms), size_mb, b.chapters.len());
+            if let Some(ref ser) = b.series {
+                if !ser.is_empty() {
+                    meta.push_str(&format!(" • Серия: {}", ser));
+                }
+            }
+            let desc = b.infohash
+                .and_then(|ih| cm_c.get_book_by_hash(&ih))
+                .map(|cb| cb.description)
+                .unwrap_or_default();
+            if let Some(u) = uw.upgrade() {
+                u.set_dialog_source(2);
+                u.set_dialog_catalog_index(-1);
+                u.set_dialog_book_id(book_id);
+                u.set_dialog_info_hash(SharedString::from(""));
+                u.set_dialog_title(SharedString::from(&b.title));
+                u.set_dialog_author(SharedString::from(&b.author));
+                u.set_dialog_reader(SharedString::from(&b.narrator));
+                u.set_dialog_meta(SharedString::from(meta));
+                u.set_dialog_description(SharedString::from(desc));
+                u.set_dialog_status(SharedString::from(status_text));
+                u.set_dialog_action_label(SharedString::from("▶ Слушать"));
+                u.set_dialog_p2p_state(0);
+                u.set_dialog_is_finished(is_finished);
+                u.set_show_book_dialog(true);
+            }
+        });
+    }
+    {
+        let (uw, bm_c, ad) = (ui.as_weak(), bm.clone(), active_dir.clone());
+        ui.on_toggle_book_finished(move |book_id| {
+            let Some(b) = bm_c.find_book(book_id) else { return; };
+            let dir_now = ad.borrow().clone();
+            let key = book_rel_key(&dir_now, &b);
+            let mut prog = load_library_progress(&dir_now);
+            let was_finished = prog.books.get(&key).map(|e| e.finished).unwrap_or(false);
+            if was_finished {
+                prog.books.remove(&key);
+            } else {
+                let entry = prog.books.entry(key).or_insert(BookProgress {
+                    track_index: 0,
+                    track_file: String::new(),
+                    position_ms: b.total_duration_ms,
+                    speed: 1.0,
+                    finished: true,
+                    updated_at: crate::storage::now_unix_secs(),
+                });
+                entry.finished = true;
+                entry.updated_at = crate::storage::now_unix_secs();
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&prog) {
+                let _ = std::fs::write(progress_file_path(&dir_now), json);
+            }
+            let (cn, cl, cf) = bm_c.reload_progress(&dir_now);
+            if let Some(u) = uw.upgrade() {
+                u.set_count_new(cn);
+                u.set_count_listening(cl);
+                u.set_count_finished(cf);
+            }
+        });
+    }
+    {
+        let (uw, cm_c, dm_c, p2p_c) = (ui.as_weak(), cm.clone(), dm.clone(), p2p.clone());
         ui.on_catalog_action(move |idx| {
             let Some(book) = cm_c.get_book(idx) else { return; };
-            p2p_c.set_external_power(crate::android_media::is_external_power());
+            let on_ac = crate::android_media::is_external_power();
+            p2p_c.set_external_power(on_ac);
             match p2p_c.get_status(&book.info_hash) {
                 Some(st) if matches!(st.state, P2pItemState::Downloading | P2pItemState::Queued | P2pItemState::Seeding) => {
                     p2p_c.pause(book.info_hash);
                 }
                 _ => {
-                    p2p_c.download_or_resume(book.info_hash, book.title.clone());
+                    if !on_ac && !p2p_c.is_battery_download_allowed() {
+                        if let Some(u) = uw.upgrade() {
+                            u.set_pending_dl_index(idx);
+                            u.set_pending_dl_hash(SharedString::from(hex::encode(book.info_hash)));
+                            u.set_pending_dl_title(SharedString::from(book.title.clone()));
+                            u.set_show_battery_dl_dialog(true);
+                        }
+                        return;
+                    }
+                    p2p_c.download_or_resume(book.info_hash, book.title.clone(), false);
                 }
             }
             cm_c.tick_refresh();
+            let dc = dm_c.refresh();
+            if let Some(u) = uw.upgrade() { u.set_downloads_count(dc); }
+        });
+    }
+    {
+        let (uw, cm_c, dm_c, p2p_c) = (ui.as_weak(), cm.clone(), dm.clone(), p2p.clone());
+        ui.on_download_toggle_pause(move |hash_hex| {
+            let Ok(bytes) = hex::decode(hash_hex.as_str()) else { return; };
+            let Ok(ih) = <[u8; 20]>::try_from(bytes.as_slice()) else { return; };
+            let on_ac = crate::android_media::is_external_power();
+            p2p_c.set_external_power(on_ac);
+            let title = cm_c.get_book_by_hash(&ih)
+                .map(|b| b.title)
+                .or_else(|| p2p_c.get_status(&ih).map(|s| s.title))
+                .unwrap_or_else(|| hash_hex.to_string());
+            match p2p_c.get_status(&ih) {
+                Some(st) if matches!(st.state, P2pItemState::Downloading | P2pItemState::Queued | P2pItemState::Seeding) => {
+                    p2p_c.pause(ih);
+                }
+                _ => {
+                    if !on_ac && !p2p_c.is_battery_download_allowed() {
+                        if let Some(u) = uw.upgrade() {
+                            u.set_pending_dl_index(-1);
+                            u.set_pending_dl_hash(hash_hex);
+                            u.set_pending_dl_title(SharedString::from(title));
+                            u.set_show_battery_dl_dialog(true);
+                        }
+                        return;
+                    }
+                    p2p_c.download_or_resume(ih, title, false);
+                }
+            }
+            cm_c.tick_refresh();
+            let dc = dm_c.refresh();
+            if let Some(u) = uw.upgrade() { u.set_downloads_count(dc); }
+        });
+    }
+    {
+        let (uw, cm_c, dm_c, p2p_c) = (ui.as_weak(), cm.clone(), dm.clone(), p2p.clone());
+        ui.on_download_remove(move |hash_hex| {
+            let Ok(bytes) = hex::decode(hash_hex.as_str()) else { return; };
+            let Ok(ih) = <[u8; 20]>::try_from(bytes.as_slice()) else { return; };
+            p2p_c.remove(ih, true);
+            cm_c.tick_refresh();
+            let dc = dm_c.refresh();
+            if let Some(u) = uw.upgrade() { u.set_downloads_count(dc); }
+        });
+    }
+    {
+        let (uw, cm_c, dm_c, p2p_c) = (ui.as_weak(), cm.clone(), dm.clone(), p2p.clone());
+        ui.on_catalog_confirm_battery_download(move |idx, hash_hex| {
+            if let Some(book) = cm_c.get_book(idx) {
+                p2p_c.download_or_resume(book.info_hash, book.title.clone(), true);
+            } else if let Ok(bytes) = hex::decode(hash_hex.as_str()) {
+                if let Ok(ih) = <[u8; 20]>::try_from(bytes.as_slice()) {
+                    let title = cm_c.get_book_by_hash(&ih)
+                        .map(|b| b.title)
+                        .or_else(|| p2p_c.get_status(&ih).map(|s| s.title))
+                        .unwrap_or_else(|| hash_hex.to_string());
+                    p2p_c.download_or_resume(ih, title, true);
+                }
+            }
+            cm_c.tick_refresh();
+            let dc = dm_c.refresh();
+            if let Some(u) = uw.upgrade() { u.set_downloads_count(dc); }
         });
     }
     {
@@ -811,6 +1139,46 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 b.infohash == Some(cbook.info_hash)
                     || normalize_search_text(&b.title).contains(&norm_t)
                     || norm_t.contains(&normalize_search_text(&b.title))
+            }).cloned();
+            if let Some(b) = found {
+                *c.borrow_mut() = usize::MAX;
+                if let Some(u) = uw.upgrade() {
+                    u.set_current_book_title(SharedString::from(&b.title));
+                    u.set_current_book_author(SharedString::from(&b.author));
+                    sync_progress_ui(&u, &b, 0);
+                    u.set_chapters(to_ui_chapters(&b, 0, u.get_playback_speed()));
+                    u.set_active_tab(1);
+                }
+                *a.borrow_mut() = Some(b.clone());
+                e.send(AudioCmd::LoadBook { book: b, track_idx: 0, pos_ms: 0, auto_play: true });
+            } else if let Some(u) = uw.upgrade() {
+                u.set_active_tab(0);
+            }
+        });
+    }
+    {
+        let (uw, ad, bm_c, lp, cm_c, p2p_c, e, a, c) = (ui.as_weak(), active_dir.clone(), bm.clone(), lib_p.clone(), cm.clone(), p2p.clone(), eng.clone(), ab.clone(), lci.clone());
+        ui.on_download_play(move |hash_hex| {
+            let Ok(bytes) = hex::decode(hash_hex.as_str()) else { return; };
+            let Ok(ih) = <[u8; 20]>::try_from(bytes.as_slice()) else { return; };
+            let title_hint = cm_c.get_book_by_hash(&ih)
+                .map(|b| b.title)
+                .or_else(|| p2p_c.get_status(&ih).map(|s| s.title))
+                .unwrap_or_default();
+            let ch = ad.borrow().clone();
+            let existing = load_library(&lp);
+            let sc = scan_library_dir(&ch, existing.as_ref());
+            let _ = save_library(&lp, &sc);
+            let (cn, cl, cf) = bm_c.reload(sc.books, &ch);
+            if let Some(u) = uw.upgrade() {
+                u.set_count_new(cn);
+                u.set_count_listening(cl);
+                u.set_count_finished(cf);
+            }
+            let norm_t = normalize_search_text(&title_hint);
+            let found = bm_c.books.borrow().iter().find(|b| {
+                b.infohash == Some(ih)
+                    || (!norm_t.is_empty() && (normalize_search_text(&b.title).contains(&norm_t) || norm_t.contains(&normalize_search_text(&b.title))))
             }).cloned();
             if let Some(b) = found {
                 *c.borrow_mut() = usize::MAX;
@@ -853,15 +1221,44 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         });
     }
 
-    let (uw, e, a, c, cm_t, p2p_t, ad_t, bm_t, lp_t) = (
+    let (uw, e, a, c, cm_t, dm_t, p2p_t, ad_t, bm_t, lp_t, stx_t) = (
         ui.as_weak(), eng.clone(), ab.clone(), lci.clone(),
-        cm.clone(), p2p.clone(), active_dir.clone(), bm.clone(), lib_p.clone(),
+        cm.clone(), dm.clone(), p2p.clone(), active_dir.clone(), bm.clone(), lib_p.clone(), scan_tx.clone(),
     );
     let prev_seed_cnt = Rc::new(RefCell::new(0usize));
     let p2p_tick = Rc::new(RefCell::new(0u8));
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Some(u) = uw.upgrade() else { return; };
+        while let Ok((ch, sc, restore)) = scan_rx.try_recv() {
+            if *ad_t.borrow() != ch { continue; }
+            let (cn, cl, cf) = bm_t.reload(sc.books, &ch);
+            let denied = std::fs::read_dir(&ch).is_err();
+            u.set_count_new(cn);
+            u.set_count_listening(cl);
+            u.set_count_finished(cf);
+            u.set_library_access_denied(denied);
+            if restore {
+                let prog = load_library_progress(&ch);
+                if let Some(last_key) = prog.last_book.as_deref() {
+                    let found = bm_t.books.borrow().iter().find(|b| book_rel_key(&ch, b) == last_key).cloned();
+                    if let Some(b) = found {
+                        let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|ent| resolve_book_resume(&b, ent)).unwrap_or((0, 0, 1.0));
+                        u.set_current_book_title(SharedString::from(&b.title));
+                        u.set_current_book_author(SharedString::from(&b.author));
+                        u.set_playback_speed(spd);
+                        sync_progress_ui(&u, &b, pos_ms);
+                        let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);
+                        if let Some(chap) = b.chapters.get(ch_idx) { u.set_current_chapter_title(SharedString::from(&chap.title)); }
+                        u.set_chapters(to_ui_chapters(&b, pos_ms, spd));
+                        u.set_active_tab(1);
+                        *a.borrow_mut() = Some(b.clone());
+                        e.send(AudioCmd::SetSpeed(spd));
+                        e.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
+                    }
+                }
+            }
+        }
         let pos = e.position_ms.load(std::sync::atomic::Ordering::Relaxed);
         u.set_is_playing(e.is_playing.load(std::sync::atomic::Ordering::Relaxed));
         let sm = e.sleep_mode.load(std::sync::atomic::Ordering::Relaxed) as i32;
@@ -898,31 +1295,31 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             let on_ac = crate::android_media::is_external_power();
             p2p_t.set_external_power(on_ac);
             let (dl_cnt, seed_cnt, dl_bps, ul_bps) = p2p_t.active_summary();
-            if !on_ac {
+            let bat_ok = p2p_t.is_battery_download_allowed();
+            let pwr_icon = if on_ac { "⚡" } else { "🔋" };
+            if !on_ac && !bat_ok {
                 u.set_p2p_summary_text(SharedString::from("🔋 От аккумулятора: закачка и раздача остановлены"));
             } else if dl_cnt > 0 || seed_cnt > 0 {
                 u.set_p2p_summary_text(SharedString::from(format!(
-                    "⚡ ⬇ {} ({:.1} МБ/с) • ⬆ {} ({:.1} МБ/с)",
-                    dl_cnt, dl_bps as f64 / 1_048_576.0,
+                    "{} ⬇ {} ({:.1} МБ/с) • ⬆ {} ({:.1} МБ/с)",
+                    pwr_icon, dl_cnt, dl_bps as f64 / 1_048_576.0,
                     seed_cnt, ul_bps as f64 / 1_048_576.0
                 )));
             } else if p2p_t.is_engine_running() {
-                u.set_p2p_summary_text(SharedString::from("⚡ Сеть P2P активна (ожидание...)"));
+                u.set_p2p_summary_text(SharedString::from(format!("{} Сеть P2P активна (ожидание...)", pwr_icon)));
             } else {
                 u.set_p2p_summary_text(SharedString::from("⚡ Зарядка подключена • DHT спит (0% CPU)"));
             }
-            if u.get_active_tab() == 2 && (dl_cnt > 0 || seed_cnt > 0) {
-                cm_t.tick_refresh();
+            if p2p_t.has_any_status() || u.get_downloads_count() > 0 {
+                let dc = dm_t.refresh();
+                u.set_downloads_count(dc);
+                if u.get_active_tab() == 2 {
+                    cm_t.tick_refresh();
+                }
             }
             if seed_cnt > *prev_seed_cnt.borrow() {
                 let ch = ad_t.borrow().clone();
-                let existing = load_library(&lp_t);
-                let sc = scan_library_dir(&ch, existing.as_ref());
-                let _ = save_library(&lp_t, &sc);
-                let (cn, cl, cf) = bm_t.reload(sc.books, &ch);
-                u.set_count_new(cn);
-                u.set_count_listening(cl);
-                u.set_count_finished(cf);
+                spawn_bg_scan(ch, lp_t.clone(), stx_t.clone(), false);
             }
             *prev_seed_cnt.borrow_mut() = seed_cnt;
         }
