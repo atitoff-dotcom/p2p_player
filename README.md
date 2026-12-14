@@ -75,7 +75,17 @@ cargo run --release --bin audiobook-cli -- --test-real-catalog /path/to/catalog.
    # Optional: $env:KEYSTORE_PATH, $env:KEY_PASSWORD, $env:ANDROID_HOME, $env:JAVA_HOME, $env:ANDROID_NDK_HOME
    .\build_android_release.ps1
    # or .\build_android_debug.ps1
-   ```
+## GitHub Actions (CI & Releases)
+
+- **CI** (`.github/workflows/ci.yml`): runs `cargo check --all-targets` and `cargo test` on Ubuntu and Windows for every push and PR.
+- **Releases** (`.github/workflows/release.yml`): builds **Windows x86_64**, **Linux x86_64**, **macOS arm64/x86_64**, and **Android arm64-v8a APK** on any `v*` tag (or manual `workflow_dispatch`) and attaches them to a GitHub Release.
+
+To sign Android release APKs in GitHub Actions, add repository secrets under **Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64`: base64-encoded keystore (`[Convert]::ToBase64String([IO.File]::ReadAllBytes("audiobook-release.keystore"))`)
+- `ANDROID_KEYSTORE_PASSWORD`: keystore password
+- `ANDROID_KEY_PASSWORD`: key password (optional, defaults to `ANDROID_KEYSTORE_PASSWORD`)
+
+If those secrets are not configured, the workflow falls back to an ephemeral debug keystore so test builds still succeed.
 
 ## Testing
 

@@ -1,6 +1,7 @@
 pub mod android_media;
 pub mod audio;
 pub mod catalog;
+pub mod covers;
 pub mod drivers;
 pub mod loudnorm;
 pub mod net_probe;
@@ -94,6 +95,16 @@ fn classify_book(b: &BookEntry, entry: Option<&BookProgress>) -> (BookStatusKind
     }
 }
 
+fn set_player_book_cover(ui: &AppWindow, book: Option<&BookEntry>) {
+    if let Some(img) = book.and_then(|b| crate::covers::load_slint_cover(b, 280)) {
+        ui.set_current_book_cover(img);
+        ui.set_current_book_has_cover(true);
+    } else {
+        ui.set_current_book_cover(slint::Image::default());
+        ui.set_current_book_has_cover(false);
+    }
+}
+
 struct LazyBookModel {
     books: RefCell<Vec<BookEntry>>,
     books_dir: RefCell<PathBuf>,
@@ -101,6 +112,7 @@ struct LazyBookModel {
     filtered_indices: RefCell<Vec<u32>>,
     last_query: RefCell<String>,
     subtab: RefCell<i32>,
+    cover_cache: RefCell<crate::covers::CoverCache>,
     notify: ModelNotify,
 }
 
@@ -114,6 +126,7 @@ impl LazyBookModel {
             filtered_indices: RefCell::new(Vec::new()),
             last_query: RefCell::new(String::new()),
             subtab: RefCell::new(0),
+            cover_cache: RefCell::new(crate::covers::CoverCache::new()),
             notify: ModelNotify::default(),
         };
         m.rebuild_filtered();
@@ -125,6 +138,7 @@ impl LazyBookModel {
         self.rebuild_filtered()
     }
     fn reload(&self, books: Vec<BookEntry>, dir: &Path) -> (i32, i32, i32) {
+        self.cover_cache.borrow_mut().clear();
         *self.books.borrow_mut() = books;
         self.reload_progress(dir)
     }
@@ -191,6 +205,9 @@ impl Model for LazyBookModel {
         let size_mb = (b.tracks.iter().map(|t| t.size_bytes).sum::<u64>() / (1024 * 1024)).max(1);
         let card_spd = pmap.get(&key).map(|e| e.speed).filter(|&sp| sp > 0.1).unwrap_or(1.0);
         let meta = format!("{} • {} МБ • Гл: {}", format_hm(scale_ms_by_speed(b.total_duration_ms, card_spd)), size_mb, b.chapters.len());
+        let thumb = self.cover_cache.borrow_mut().get_thumb(b);
+        let has_cover = thumb.is_some();
+        let cover = thumb.unwrap_or_default();
         Some(UiBookItem {
             id: b.id as i32,
             title: SharedString::from(&b.title),
@@ -200,6 +217,8 @@ impl Model for LazyBookModel {
             progress: prog_ratio,
             status_text: SharedString::from(status_text),
             is_finished,
+            cover,
+            has_cover,
         })
     }
     fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
@@ -731,6 +750,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|e| resolve_book_resume(&b, e)).unwrap_or((0, 0, 1.0));
                 ui.set_current_book_title(SharedString::from(&b.title));
                 ui.set_current_book_author(SharedString::from(&b.author));
+                set_player_book_cover(&ui, Some(&b));
                 ui.set_playback_speed(spd);
                 sync_progress_ui(&ui, &b, pos_ms);
                 let (idx, _, _) = chapter_bounds(&b, pos_ms);
@@ -779,6 +799,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 if let Some(u) = uw.upgrade() {
                     u.set_current_book_title(SharedString::from(&b.title));
                     u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     u.set_playback_speed(spd);
                     sync_progress_ui(&u, &b, pos_ms);
                     let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);
@@ -1086,6 +1107,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                     u.set_current_book_title(SharedString::from("Выберите книгу"));
                     u.set_current_book_author(SharedString::from(""));
                     u.set_current_chapter_title(SharedString::from(""));
+                    set_player_book_cover(&u, None);
                     u.set_progress(0.0);
                     u.set_chapter_progress(0.0);
                     u.set_elapsed_text(SharedString::from("00:00:00"));
@@ -1240,6 +1262,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 if let Some(u) = uw.upgrade() {
                     u.set_current_book_title(SharedString::from(&b.title));
                     u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     sync_progress_ui(&u, &b, 0);
                     u.set_chapters(to_ui_chapters(&b, 0, u.get_playback_speed()));
                     u.set_active_tab(1);
@@ -1280,6 +1303,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 if let Some(u) = uw.upgrade() {
                     u.set_current_book_title(SharedString::from(&b.title));
                     u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     sync_progress_ui(&u, &b, 0);
                     u.set_chapters(to_ui_chapters(&b, 0, u.get_playback_speed()));
                     u.set_active_tab(1);
@@ -1341,6 +1365,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                         let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|ent| resolve_book_resume(&b, ent)).unwrap_or((0, 0, 1.0));
                         u.set_current_book_title(SharedString::from(&b.title));
                         u.set_current_book_author(SharedString::from(&b.author));
+                        set_player_book_cover(&u, Some(&b));
                         u.set_playback_speed(spd);
                         sync_progress_ui(&u, &b, pos_ms);
                         let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);

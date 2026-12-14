@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "audiobook_player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "android-activity 0.6.1",
  "anyhow",
@@ -565,6 +565,7 @@ dependencies = [
  "crc32fast",
  "ed25519-dalek",
  "hex",
+ "image",
  "jni 0.21.1",
  "librqbit",
  "memchr",
@@ -3145,6 +3146,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
