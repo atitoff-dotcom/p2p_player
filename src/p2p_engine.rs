@@ -325,6 +325,13 @@ pub struct TorrentSnapshot {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DhtLiveStats {
+    pub good_nodes: usize,
+    pub total_nodes: usize,
+    pub outstanding_requests: usize,
+}
+
 pub struct P2pEngine {
     session: RwLock<Arc<Session>>,
     config: RwLock<P2pConfig>,
@@ -875,21 +882,51 @@ impl P2pEngine {
         }
     }
 
-    pub async fn dht_stats_raw(&self) -> (usize, usize) {
+    pub async fn dht_stats_raw(&self) -> DhtLiveStats {
         let session = self.session.read().await.clone();
         if let Some(dht) = session.get_dht() {
             let st = dht.stats();
-            (st.routing_table_size, st.outstanding_requests)
+            let now = Instant::now();
+            struct IsGood(bool);
+            impl std::fmt::Write for IsGood {
+                fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                    if s == "Good" {
+                        self.0 = true;
+                    }
+                    Ok(())
+                }
+            }
+            let (good_nodes, total_nodes) = dht.with_routing_tables(|v4, v6| {
+                let mut good = 0usize;
+                let mut total = 0usize;
+                for node in v4.iter().chain(v6.iter()) {
+                    total += 1;
+                    let mut check = IsGood(false);
+                    let _ = std::fmt::Write::write_fmt(&mut check, format_args!("{:?}", node.status(now)));
+                    if check.0 {
+                        good += 1;
+                    }
+                }
+                (good, total)
+            });
+            DhtLiveStats {
+                good_nodes,
+                total_nodes,
+                outstanding_requests: st.outstanding_requests,
+            }
         } else {
-            (0, 0)
+            DhtLiveStats::default()
         }
     }
 
     pub async fn dht_summary(&self) -> String {
         let session = self.session.read().await.clone();
-        if let Some(dht) = session.get_dht() {
-            let st = dht.stats();
-            format!("dht(rt={},req={})", st.routing_table_size, st.outstanding_requests)
+        if session.get_dht().is_some() {
+            let st = self.dht_stats_raw().await;
+            format!(
+                "dht(good={},rt={},req={})",
+                st.good_nodes, st.total_nodes, st.outstanding_requests
+            )
         } else {
             "dht=OFF".to_string()
         }

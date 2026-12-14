@@ -1,4 +1,4 @@
-use crate::p2p_engine::{LogSink, P2pConfig, P2pEngine, PUBLIC_TRACKERS};
+use crate::p2p_engine::{DhtLiveStats, LogSink, P2pConfig, P2pEngine, PUBLIC_TRACKERS};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -67,7 +67,8 @@ pub struct P2pManager {
     engine_running: Arc<AtomicBool>,
     external_power: Arc<AtomicBool>,
     allow_battery_downloads: Arc<AtomicBool>,
-    dht_nodes: Arc<AtomicUsize>,
+    dht_good_nodes: Arc<AtomicUsize>,
+    dht_total_nodes: Arc<AtomicUsize>,
     dht_requests: Arc<AtomicUsize>,
     pub downloads_dir: PathBuf,
 }
@@ -93,7 +94,8 @@ async fn run_p2p_session(
     st_bg: Arc<RwLock<HashMap<[u8; 20], TorrentStatusInfo>>>,
     pwr_bg: Arc<AtomicBool>,
     bat_ok_bg: Arc<AtomicBool>,
-    dht_nodes_bg: Arc<AtomicUsize>,
+    dht_good_nodes_bg: Arc<AtomicUsize>,
+    dht_total_nodes_bg: Arc<AtomicUsize>,
     dht_requests_bg: Arc<AtomicUsize>,
     rx: &mut mpsc::UnboundedReceiver<P2pCommand>,
     initial_cmds: &mut Vec<P2pCommand>,
@@ -181,10 +183,10 @@ async fn run_p2p_session(
             },
             _ = tick.tick() => {
                 engine.tick_maintenance().await;
-                let (nodes, reqs) = engine.dht_stats_raw().await;
-                dht_nodes_bg.store(nodes, Ordering::Relaxed);
-                dht_requests_bg.store(reqs, Ordering::Relaxed);
-
+                let dht = engine.dht_stats_raw().await;
+                dht_good_nodes_bg.store(dht.good_nodes, Ordering::Relaxed);
+                dht_total_nodes_bg.store(dht.total_nodes, Ordering::Relaxed);
+                dht_requests_bg.store(dht.outstanding_requests, Ordering::Relaxed);
                 let snaps = engine.snapshots();
                 let mut map = st_bg.write().unwrap();
                 for snap in snaps {
@@ -244,16 +246,16 @@ impl P2pManager {
         let engine_running = Arc::new(AtomicBool::new(false));
         let external_power = Arc::new(AtomicBool::new(crate::android_media::is_external_power()));
         let allow_battery_downloads = Arc::new(AtomicBool::new(false));
-        let dht_nodes = Arc::new(AtomicUsize::new(0));
+        let dht_good_nodes = Arc::new(AtomicUsize::new(0));
+        let dht_total_nodes = Arc::new(AtomicUsize::new(0));
         let dht_requests = Arc::new(AtomicUsize::new(0));
 
-        let (st_bg, mut dl_bg, sd_bg, run_bg, pwr_bg, bat_ok_bg, dn_bg, dr_bg) = (
+        let (st_bg, mut dl_bg, sd_bg, run_bg, pwr_bg, bat_ok_bg, dn_good_bg, dn_total_bg, dr_bg) = (
             Arc::clone(&statuses), downloads_dir.clone(), state_dir,
             Arc::clone(&engine_running), Arc::clone(&external_power),
-            Arc::clone(&allow_battery_downloads), Arc::clone(&dht_nodes),
-            Arc::clone(&dht_requests),
+            Arc::clone(&allow_battery_downloads), Arc::clone(&dht_good_nodes),
+            Arc::clone(&dht_total_nodes), Arc::clone(&dht_requests),
         );
-
         std::thread::Builder::new().name("p2p-lazy-sup".into()).spawn(move || {
             #[cfg(unix)]
             unsafe {
@@ -316,16 +318,28 @@ impl P2pManager {
                 rt.block_on(run_p2p_session(
                     dl_bg.clone(), sd_bg.clone(), Arc::clone(&st_bg),
                     Arc::clone(&pwr_bg), Arc::clone(&bat_ok_bg),
-                    Arc::clone(&dn_bg), Arc::clone(&dr_bg), &mut rx, &mut cmds,
+                    Arc::clone(&dn_good_bg), Arc::clone(&dn_total_bg), Arc::clone(&dr_bg),
+                    &mut rx, &mut cmds,
                 ));
                 drop(rt);
                 run_bg.store(false, Ordering::SeqCst);
-                dn_bg.store(0, Ordering::Relaxed);
+                dn_good_bg.store(0, Ordering::Relaxed);
+                dn_total_bg.store(0, Ordering::Relaxed);
                 dr_bg.store(0, Ordering::Relaxed);
             }
         }).expect("failed to spawn p2p supervisor thread");
 
-        Self { tx, statuses, engine_running, external_power, allow_battery_downloads, dht_nodes, dht_requests, downloads_dir }
+        Self {
+            tx,
+            statuses,
+            engine_running,
+            external_power,
+            allow_battery_downloads,
+            dht_good_nodes,
+            dht_total_nodes,
+            dht_requests,
+            downloads_dir,
+        }
     }
 
     pub fn set_external_power(&self, external_power: bool) {
@@ -336,8 +350,13 @@ impl P2pManager {
     pub fn is_external_power(&self) -> bool { self.external_power.load(Ordering::Relaxed) }
     pub fn is_engine_running(&self) -> bool { self.engine_running.load(Ordering::Relaxed) }
     pub fn is_battery_download_allowed(&self) -> bool { self.allow_battery_downloads.load(Ordering::Relaxed) }
-    pub fn dht_stats(&self) -> (usize, usize) { (self.dht_nodes.load(Ordering::Relaxed), self.dht_requests.load(Ordering::Relaxed)) }
-
+    pub fn dht_stats(&self) -> DhtLiveStats {
+        DhtLiveStats {
+            good_nodes: self.dht_good_nodes.load(Ordering::Relaxed),
+            total_nodes: self.dht_total_nodes.load(Ordering::Relaxed),
+            outstanding_requests: self.dht_requests.load(Ordering::Relaxed),
+        }
+    }
     pub fn download_or_resume(&self, info_hash: [u8; 20], title: String, allow_on_battery: bool) {
         if allow_on_battery { self.allow_battery_downloads.store(true, Ordering::SeqCst); }
         if let Ok(mut map) = self.statuses.write() {

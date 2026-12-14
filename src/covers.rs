@@ -10,8 +10,8 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 const MAX_COVER_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const THUMB_MAX_DIM: u32 = 144;
-const PLAYER_MAX_DIM: u32 = 280;
+const THUMB_MAX_DIM: u32 = 168;
+const PLAYER_MAX_DIM: u32 = 512;
 const MAX_CACHED_THUMBS: usize = 256;
 
 /// Extracts embedded cover art bytes from an audio file (MP3 ID3v2 APIC, MP4/M4B covr, Ogg/Vorbis/FLAC).

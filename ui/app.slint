@@ -58,8 +58,8 @@ global Icons {
 component SvgIcon inherits Path {
     in property <string> svg-data;
     in property <brush> icon-color: #f0f4f8;
-    width: 18px;
-    height: 18px;
+    width: 21px;
+    height: 21px;
     viewbox-x: 0;
     viewbox-y: 0;
     viewbox-width: 24;
@@ -84,6 +84,8 @@ component BookCardArea inherits Rectangle {
                 root.start-y = self.mouse-y;
                 root.dragged = false;
                 root.long-fired = false;
+            } else if (ev.kind == PointerEventKind.cancel) {
+                root.dragged = true;
             }
         }
         moved => {
@@ -117,7 +119,7 @@ component BottomTab inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked();
-    height: 52px;
+    height: 60px;
     background: ta.pressed ? #1a1f28 : transparent;
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     Rectangle {
@@ -129,7 +131,7 @@ component BottomTab inherits Rectangle {
     Text {
         text: root.label;
         color: root.active ? #90caf9 : (ta.has-hover ? #e0e0e0 : #8e99a4);
-        font-size: 13px;
+        font-size: 15px;
         font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -142,17 +144,17 @@ component SubTab inherits Rectangle {
     in property <string> icon-svg: "";
     in property <bool> active;
     callback clicked();
-    height: 42px;
+    height: 48px;
     background: ta.pressed ? #1a1f28 : transparent;
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     HorizontalLayout {
         alignment: center;
-        spacing: root.icon-svg != "" ? 4px : 0px;
+        spacing: root.icon-svg != "" ? 5px : 0px;
         if root.icon-svg != "" : VerticalLayout {
             alignment: center;
             SvgIcon {
-                width: 15px;
-                height: 15px;
+                width: 17px;
+                height: 17px;
                 svg-data: root.icon-svg;
                 icon-color: root.active ? #90caf9 : #9aa5b1;
             }
@@ -160,14 +162,14 @@ component SubTab inherits Rectangle {
         Text {
             text: root.label;
             color: root.active ? #90caf9 : #9aa5b1;
-            font-size: 14px;
+            font-size: 16px;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
         }
     }
     Rectangle {
-        y: parent.height - (root.active ? 2.5px : 1px);
-        height: root.active ? 2.5px : 1px;
+        y: parent.height - (root.active ? 3px : 1px);
+        height: root.active ? 3px : 1px;
         width: parent.width;
         background: root.active ? #90caf9 : #242933;
     }
@@ -179,14 +181,14 @@ component ActionBtn inherits Rectangle {
     in property <bool> icon-right: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
-    in property <length> btn-height: 54px;
-    in property <length> font-sz: 16px;
-    in property <length> icon-sz: 18px;
+    in property <length> btn-height: 62px;
+    in property <length> font-sz: 18px;
+    in property <length> icon-sz: 21px;
     callback clicked();
     callback long-clicked();
     property <bool> long-fired: false;
     height: root.btn-height;
-    border-radius: 10px;
+    border-radius: 11px;
     border-width: (root.primary || root.danger) ? 0px : 1px;
     border-color: #2b323e;
     background: root.danger
@@ -197,6 +199,8 @@ component ActionBtn inherits Rectangle {
         pointer-event(ev) => {
             if (ev.kind == PointerEventKind.down) {
                 root.long-fired = false;
+            } else if (ev.kind == PointerEventKind.cancel) {
+                root.long-fired = true;
             }
         }
         clicked => {
@@ -215,7 +219,7 @@ component ActionBtn inherits Rectangle {
     }
     HorizontalLayout {
         alignment: center;
-        spacing: (root.icon-svg != "" && root.label != "") ? 6px : 0px;
+        spacing: (root.icon-svg != "" && root.label != "") ? 7px : 0px;
         if root.icon-svg != "" && !root.icon-right : VerticalLayout {
             alignment: center;
             SvgIcon {
@@ -248,8 +252,8 @@ component SleepBtn inherits Rectangle {
     in-out property <int> mode;
     in-out property <string> label;
     callback toggled(int);
-    height: 64px;
-    border-radius: 10px;
+    height: 72px;
+    border-radius: 11px;
     border-width: 1px;
     border-color: root.mode > 0 ? #3b5370 : #2b323e;
     background: root.mode > 0 ? #1f2e40 : (sl-ta.pressed ? #2c3340 : (sl-ta.has-hover ? #232934 : #1b2028));
@@ -263,12 +267,12 @@ component SleepBtn inherits Rectangle {
     }
     HorizontalLayout {
         alignment: center;
-        spacing: root.label != "" ? 5px : 0px;
+        spacing: root.label != "" ? 6px : 0px;
         VerticalLayout {
             alignment: center;
             SvgIcon {
-                width: root.mode > 0 ? 17px : 22px;
-                height: root.mode > 0 ? 17px : 22px;
+                width: root.mode > 0 ? 20px : 25px;
+                height: root.mode > 0 ? 20px : 25px;
                 svg-data: Icons.moon;
                 icon-color: root.mode > 0 ? #90caf9 : #9aa5b1;
             }
@@ -276,14 +280,14 @@ component SleepBtn inherits Rectangle {
         if root.label != "" : Text {
             text: root.label;
             color: #90caf9;
-            font-size: 14px;
+            font-size: 16px;
             font-weight: 700;
             vertical-alignment: center;
         }
     }
     if root.mode == 0 : Rectangle {
-        width: 26px;
-        height: 2.4px;
+        width: 30px;
+        height: 2.6px;
         border-radius: 1px;
         background: #ef5350;
         transform-rotation: -35deg;
@@ -293,10 +297,9 @@ component SleepBtn inherits Rectangle {
 export component AppWindow inherits Window {
     title: "P2P AudioBook Player";
     icon: @image-url("../pics/512.png");
-    preferred-width: 420px;
-    preferred-height: 820px;
+    preferred-width: 460px;
+    preferred-height: 900px;
     background: #101216;
-
     in-out property <[UiBookItem]> books;
     in-out property <[UiChapterItem]> chapters;
     in-out property <string> current-book-title: "Выберите книгу";
@@ -400,6 +403,11 @@ export component AppWindow inherits Window {
     callback request-storage-permission();
     callback rescan-library();
 
+    root-focus := FocusScope {
+        width: 0px;
+        height: 0px;
+    }
+
     VerticalBox {
         padding-top: 34px;
         padding-bottom: 42px;
@@ -410,21 +418,22 @@ export component AppWindow inherits Window {
         // --- Выбор руки ---
         if root.show-hand-picker : VerticalLayout {
             vertical-stretch: 1;
-            spacing: 18px;
+            spacing: 20px;
             Rectangle { vertical-stretch: 1; background: transparent; }
             VerticalLayout {
-                spacing: 10px;
+                spacing: 12px;
                 Text {
                     text: "Как вы держите телефон?";
                     color: #ffffff;
-                    font-size: 24px;
+                    font-size: 28px;
                     font-weight: 700;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: "Главные кнопки управления расположатся под удобную дугу большого пальца";
                     color: #9aa5b1;
-                    font-size: 16px;
+                    font-size: 18px;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -433,21 +442,21 @@ export component AppWindow inherits Window {
                 spacing: 12px;
                 ActionBtn {
                     horizontal-stretch: 1;
-                    btn-height: 80px;
-                    font-sz: 20px;
+                    btn-height: 92px;
+                    font-sz: 23px;
                     icon-svg: Icons.hand;
-                    icon-sz: 22px;
+                    icon-sz: 25px;
                     label: "Левша";
                     clicked => { root.choose-handedness(true); }
                 }
                 ActionBtn {
                     horizontal-stretch: 1;
-                    btn-height: 80px;
-                    font-sz: 20px;
+                    btn-height: 92px;
+                    font-sz: 23px;
                     primary: true;
                     icon-svg: Icons.hand;
                     icon-right: true;
-                    icon-sz: 22px;
+                    icon-sz: 25px;
                     label: "Правша";
                     clicked => { root.choose-handedness(false); }
                 }
@@ -464,8 +473,8 @@ export component AppWindow inherits Window {
                 padding-top: 4px;
                 padding-bottom: 6px;
                 spacing: 4px;
-                Text { text: "Выбор папки:"; color: #9aa5b1; font-size: 13px; }
-                Text { text: root.picker-current-dir; color: #90caf9; font-size: 16px; font-weight: 600; overflow: elide; }
+                Text { text: "Выбор папки:"; color: #9aa5b1; font-size: 15px; }
+                Text { text: root.picker-current-dir; color: #90caf9; font-size: 18px; font-weight: 600; wrap: word-wrap; }
             }
             Divider {}
 
@@ -476,7 +485,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: "Нет доступа к этой папке.\nНажмите здесь, чтобы разрешить доступ к файлам";
                     color: #90caf9;
-                    font-size: 16px;
+                    font-size: 18px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -486,18 +495,20 @@ export component AppWindow inherits Window {
             if !root.picker-access-denied : ListView {
                 vertical-stretch: 1;
                 for folder in root.picker-folders : Rectangle {
-                    height: 56px;
+                    min-height: 64px;
                     background: f-ta.pressed ? #1c2430 : (f-ta.has-hover ? #171b22 : transparent);
                     f-ta := TouchArea { mouse-cursor: pointer; clicked => { root.picker-navigate(folder.full-path); } }
                     HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        spacing: 10px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 12px;
                         VerticalLayout {
                             alignment: center;
                             SvgIcon {
-                                width: 20px;
-                                height: 20px;
+                                width: 23px;
+                                height: 23px;
                                 svg-data: Icons.folder;
                                 icon-color: #90caf9;
                             }
@@ -506,9 +517,9 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             text: folder.name;
                             color: #f0f4f8;
-                            font-size: 16px;
+                            font-size: 18px;
                             vertical-alignment: center;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
@@ -517,21 +528,21 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 6px;
-                ActionBtn { horizontal-stretch: 1; btn-height: 48px; font-sz: 14px; icon-svg: Icons.up; icon-sz: 16px; label: "Вверх"; clicked => { root.picker-up(); } }
-                ActionBtn { horizontal-stretch: 1; btn-height: 48px; font-sz: 14px; label: "Корень"; clicked => { root.picker-quick-dir("root"); } }
-                ActionBtn { horizontal-stretch: 1.2; btn-height: 48px; font-sz: 14px; label: "Audiobooks"; clicked => { root.picker-quick-dir("Audiobooks"); } }
-                ActionBtn { horizontal-stretch: 1.1; btn-height: 48px; font-sz: 14px; label: "Download"; clicked => { root.picker-quick-dir("Download"); } }
+                ActionBtn { horizontal-stretch: 1; btn-height: 55px; font-sz: 16px; icon-svg: Icons.up; icon-sz: 18px; label: "Вверх"; clicked => { root.picker-up(); } }
+                ActionBtn { horizontal-stretch: 1; btn-height: 55px; font-sz: 16px; label: "Корень"; clicked => { root.picker-quick-dir("root"); } }
+                ActionBtn { horizontal-stretch: 1.25; btn-height: 55px; font-sz: 16px; label: "Audiobooks"; clicked => { root.picker-quick-dir("Audiobooks"); } }
+                ActionBtn { horizontal-stretch: 1.15; btn-height: 55px; font-sz: 16px; label: "Download"; clicked => { root.picker-quick-dir("Download"); } }
             }
 
             if !root.is-left-handed : HorizontalLayout {
                 spacing: 10px;
-                ActionBtn { horizontal-stretch: 1; btn-height: 54px; font-sz: 16px; label: "Отмена"; clicked => { root.show-folder-picker = false; } }
-                ActionBtn { horizontal-stretch: 2; btn-height: 54px; font-sz: 17px; primary: true; icon-svg: Icons.check; label: "Выбрать"; clicked => { root.picker-confirm(); } }
+                ActionBtn { horizontal-stretch: 1; btn-height: 62px; font-sz: 18px; label: "Отмена"; clicked => { root.show-folder-picker = false; } }
+                ActionBtn { horizontal-stretch: 2; btn-height: 62px; font-sz: 19px; primary: true; icon-svg: Icons.check; icon-sz: 21px; label: "Выбрать"; clicked => { root.picker-confirm(); } }
             }
             if root.is-left-handed : HorizontalLayout {
                 spacing: 10px;
-                ActionBtn { horizontal-stretch: 2; btn-height: 54px; font-sz: 17px; primary: true; icon-svg: Icons.check; label: "Выбрать"; clicked => { root.picker-confirm(); } }
-                ActionBtn { horizontal-stretch: 1; btn-height: 54px; font-sz: 16px; label: "Отмена"; clicked => { root.show-folder-picker = false; } }
+                ActionBtn { horizontal-stretch: 2; btn-height: 62px; font-sz: 19px; primary: true; icon-svg: Icons.check; icon-sz: 21px; label: "Выбрать"; clicked => { root.picker-confirm(); } }
+                ActionBtn { horizontal-stretch: 1; btn-height: 62px; font-sz: 18px; label: "Отмена"; clicked => { root.show-folder-picker = false; } }
             }
         }
 
@@ -544,30 +555,30 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 44px;
+                    height: 50px;
                     background: transparent;
                     HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        Text { text: root.library-dir; color: #90caf9; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                        Text { text: root.library-dir; color: #90caf9; font-size: 16px; vertical-alignment: center; overflow: elide; }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
                 }
-                ActionBtn { width: 48px; btn-height: 44px; icon-svg: Icons.refresh; icon-sz: 19px; clicked => { root.rescan-library(); } }
-                ActionBtn { width: 108px; btn-height: 44px; font-sz: 15px; icon-svg: Icons.folder; icon-sz: 17px; label: "Папка"; clicked => { root.open-folder-picker(); } }
+                ActionBtn { width: 54px; btn-height: 50px; icon-svg: Icons.refresh; icon-sz: 22px; clicked => { root-focus.focus(); root.rescan-library(); } }
+                ActionBtn { width: 120px; btn-height: 50px; font-sz: 17px; icon-svg: Icons.folder; icon-sz: 20px; label: "Папка"; clicked => { root-focus.focus(); root.open-folder-picker(); } }
             }
             if root.is-left-handed : HorizontalLayout {
                 spacing: 8px;
-                ActionBtn { width: 108px; btn-height: 44px; font-sz: 15px; icon-svg: Icons.folder; icon-sz: 17px; label: "Папка"; clicked => { root.open-folder-picker(); } }
-                ActionBtn { width: 48px; btn-height: 44px; icon-svg: Icons.refresh; icon-sz: 19px; clicked => { root.rescan-library(); } }
+                ActionBtn { width: 120px; btn-height: 50px; font-sz: 17px; icon-svg: Icons.folder; icon-sz: 20px; label: "Папка"; clicked => { root-focus.focus(); root.open-folder-picker(); } }
+                ActionBtn { width: 54px; btn-height: 50px; icon-svg: Icons.refresh; icon-sz: 22px; clicked => { root-focus.focus(); root.rescan-library(); } }
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 44px;
+                    height: 50px;
                     background: transparent;
                     HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        Text { text: root.library-dir; color: #90caf9; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                        Text { text: root.library-dir; color: #90caf9; font-size: 16px; vertical-alignment: center; overflow: elide; }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
                 }
@@ -577,18 +588,19 @@ export component AppWindow inherits Window {
                 spacing: 6px;
                 LineEdit {
                     horizontal-stretch: 1;
-                    height: 46px;
-                    font-size: 16px;
+                    height: 52px;
+                    font-size: 18px;
                     text <=> root.library-search-text;
                     placeholder-text: "Поиск: название, автор, чтец...";
                     edited(text) => { root.search-changed(text); }
                 }
                 if root.library-search-text != "" : ActionBtn {
-                    width: 46px;
-                    btn-height: 46px;
+                    width: 52px;
+                    btn-height: 52px;
                     icon-svg: Icons.close;
-                    icon-sz: 18px;
+                    icon-sz: 21px;
                     clicked => {
+                        root-focus.focus();
                         root.library-search-text = "";
                         root.search-changed("");
                     }
@@ -601,6 +613,7 @@ export component AppWindow inherits Window {
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        root-focus.focus();
                         if (root.library-access-denied) {
                             root.request-storage-permission();
                         } else if (root.count-new + root.count-listening + root.count-finished == 0) {
@@ -623,7 +636,7 @@ export component AppWindow inherits Window {
                                     ? "Здесь появятся дослушанные книги"
                                     : "Ничего не найдено по запросу")));
                     color: (root.library-access-denied || (root.count-new + root.count-listening + root.count-finished == 0)) ? #90caf9 : #8e99a4;
-                    font-size: 16px;
+                    font-size: 18px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -633,59 +646,62 @@ export component AppWindow inherits Window {
             if root.books.length > 0 : ListView {
                 vertical-stretch: 1;
                 for book in root.books : BookCardArea {
-                    height: 102px;
-                    clip: true;
-                    clicked => { root.select-book(book.id); root.active-tab = 1; }
-                    long-clicked => { root.open-library-book-dialog(book.id); }
+                    min-height: 112px;
+                    clicked => { root-focus.focus(); root.select-book(book.id); root.active-tab = 1; }
+                    long-clicked => { root-focus.focus(); root.open-library-book-dialog(book.id); }
                     HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
                         spacing: 12px;
-                        Rectangle {
-                            width: 74px;
-                            height: 74px;
-                            border-radius: 6px;
-                            background: #18202c;
-                            border-width: 1px;
-                            border-color: #243040;
-                            clip: true;
-                            if book.has-cover : Image {
-                                width: 100%;
-                                height: 100%;
-                                source: book.cover;
-                                image-fit: cover;
-                            }
-                            if !book.has-cover : SvgIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: 30px;
-                                height: 30px;
-                                svg-data: Icons.book;
-                                icon-color: #465a72;
+                        VerticalLayout {
+                            alignment: start;
+                            Rectangle {
+                                width: 84px;
+                                height: 84px;
+                                border-radius: 8px;
+                                background: #18202c;
+                                border-width: 1px;
+                                border-color: #243040;
+                                clip: true;
+                                if book.has-cover : Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: book.cover;
+                                    image-fit: cover;
+                                }
+                                if !book.has-cover : SvgIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 34px;
+                                    height: 34px;
+                                    svg-data: Icons.book;
+                                    icon-color: #465a72;
+                                }
                             }
                         }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
-                            spacing: 5px;
+                            spacing: 6px;
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text {
                                     horizontal-stretch: 1;
                                     text: book.title;
                                     color: #ffffff;
-                                    font-size: 18px;
+                                    font-size: 20px;
                                     font-weight: 700;
-                                    overflow: elide;
+                                    wrap: word-wrap;
                                     vertical-alignment: center;
                                 }
                                 if book.is-finished : VerticalLayout {
-                                    alignment: center;
+                                    alignment: start;
+                                    padding-top: 4px;
                                     SvgIcon {
-                                        width: 15px;
-                                        height: 15px;
+                                        width: 17px;
+                                        height: 17px;
                                         svg-data: Icons.check;
                                         icon-color: #81c784;
                                     }
@@ -694,20 +710,20 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 0;
                                     text: book.status-text;
                                     color: book.is-finished ? #81c784 : #90caf9;
-                                    font-size: 14px;
+                                    font-size: 16px;
                                     font-weight: 700;
-                                    vertical-alignment: center;
+                                    vertical-alignment: top;
                                 }
                             }
-                            Text { text: book.author; color: #b8c4d0; font-size: 15px; overflow: elide; }
-                            Text { text: book.meta-text; color: #7cb7f0; font-size: 13px; overflow: elide; }
+                            Text { text: book.author; color: #b8c4d0; font-size: 17px; wrap: word-wrap; }
+                            Text { text: book.meta-text; color: #7cb7f0; font-size: 15px; wrap: word-wrap; }
                         }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
                     if book.progress > 0.0 && !book.is-finished : Rectangle {
                         x: 0px;
-                        y: parent.height - 2.5px;
-                        height: 2.5px;
+                        y: parent.height - 3px;
+                        height: 3px;
                         width: parent.width * clamp(book.progress, 0.0, 1.0);
                         background: #64b5f6;
                     }
@@ -720,213 +736,242 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     label: "Новые (" + root.count-new + ")";
                     active: root.library-subtab == 0;
-                    clicked => { root.library-subtab = 0; root.library-subtab-changed(0); }
+                    clicked => { root-focus.focus(); root.library-subtab = 0; root.library-subtab-changed(0); }
                 }
                 SubTab {
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 1.05;
                     label: "Слушаем (" + root.count-listening + ")";
                     active: root.library-subtab == 1;
-                    clicked => { root.library-subtab = 1; root.library-subtab-changed(1); }
+                    clicked => { root-focus.focus(); root.library-subtab = 1; root.library-subtab-changed(1); }
                 }
                 SubTab {
-                    horizontal-stretch: 1.15;
+                    horizontal-stretch: 1.1;
                     label: "Готово (" + root.count-finished + ")";
                     active: root.library-subtab == 2;
-                    clicked => { root.library-subtab = 2; root.library-subtab-changed(2); }
+                    clicked => { root-focus.focus(); root.library-subtab = 2; root.library-subtab-changed(2); }
                 }
             }
         }
 
         // --- Вкладка 1: Плеер ---
-        if !root.show-hand-picker && !root.show-folder-picker && root.active-tab == 1 : VerticalLayout {
+        if !root.show-hand-picker && !root.show-folder-picker && root.active-tab == 1 : Rectangle {
             vertical-stretch: 1;
-            spacing: 8px;
+            clip: true;
+            background: transparent;
+            border-radius: 12px;
 
-            HorizontalLayout {
-                padding-left: 4px;
-                padding-right: 4px;
-                padding-top: 2px;
-                padding-bottom: 6px;
-                spacing: 12px;
-                if root.current-book-has-cover : Rectangle {
-                    width: 84px;
-                    height: 84px;
-                    border-radius: 8px;
-                    background: #18202c;
-                    border-width: 1px;
-                    border-color: #263242;
-                    clip: true;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: root.current-book-cover;
-                        image-fit: cover;
-                    }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 4px;
-                    Text { text: root.current-book-title; color: #ffffff; font-size: 20px; font-weight: 700; overflow: elide; }
-                    if root.current-book-author != "" : Text { text: root.current-book-author; color: #aeb9c6; font-size: 15px; overflow: elide; }
-                    if root.current-chapter-title != "" : Text { text: root.current-chapter-title; color: #90caf9; font-size: 15px; font-weight: 600; overflow: elide; }
-                }
+            if root.current-book-has-cover : Image {
+                width: 100%;
+                height: 100%;
+                source: root.current-book-cover;
+                image-fit: cover;
+                opacity: 0.34;
             }
-            Divider {}
-
-            ListView {
-                vertical-stretch: 1;
-                for ch in root.chapters : Rectangle {
-                    height: 54px;
-                    background: ch.active ? #1a2736 : (ch-ta.pressed ? #1c2430 : (ch-ta.has-hover ? #161a21 : transparent));
-                    ch-ta := TouchArea { mouse-cursor: pointer; clicked => { root.select-chapter(ch.start-ms); } }
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-                        spacing: 10px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: ch.title;
-                            color: ch.active ? #90caf9 : #eeeeee;
-                            font-size: 16px;
-                            font-weight: ch.active ? 700 : 400;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Text {
-                            horizontal-stretch: 0;
-                            text: ch.time-text;
-                            color: ch.active ? #90caf9 : #9aa5b1;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                            horizontal-alignment: right;
-                        }
-                    }
-                    Divider { y: parent.height - 1px; width: parent.width; }
-                }
+            if root.current-book-has-cover : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(180deg, #10121699 0%, #101216cc 45%, #101216f0 100%);
             }
 
-            Divider {}
             VerticalLayout {
                 padding-left: 4px;
                 padding-right: 4px;
                 padding-top: 4px;
                 padding-bottom: 4px;
-                spacing: 2px;
+                spacing: 8px;
 
-                HorizontalLayout {
-                    Text { horizontal-stretch: 1; text: "Вся книга · " + root.book-stats-text; color: #90caf9; font-size: 14px; font-weight: 600; }
-                    Text { horizontal-stretch: 1; text: root.elapsed-text + " / " + root.total-text; color: #90caf9; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
+                VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 6px;
+                    spacing: 5px;
+                    Text {
+                        text: root.current-book-title;
+                        color: #ffffff;
+                        font-size: 23px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    if root.current-book-author != "" : Text {
+                        text: root.current-book-author;
+                        color: #d0dae4;
+                        font-size: 17px;
+                        wrap: word-wrap;
+                    }
+                    if root.current-chapter-title != "" : Text {
+                        text: root.current-chapter-title;
+                        color: #90caf9;
+                        font-size: 17px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
                 }
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    Rectangle {
-                        height: 36px;
-                        background: transparent;
-                        Rectangle { y: 15px; height: 6px; border-radius: 3px; background: #2d333d; width: parent.width; }
-                        Rectangle { x: 0px; y: 15px; height: 6px; border-radius: 3px; background: #90caf9; width: parent.width * clamp(root.progress, 0.0, 1.0); }
-                        Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 9px, 0px, parent.width - 18px); y: 9px; width: 18px; height: 18px; border-radius: 9px; background: #90caf9; }
-                        book-seek := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.is-seeking = false; root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.seek-ratio(root.progress); }
-                            moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
-                            pointer-event(ev) => {
-                                if (ev.kind == PointerEventKind.down) { root.is-seeking = true; }
-                                if (ev.kind == PointerEventKind.up) { root.is-seeking = false; root.seek-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); }
+                Divider {}
+
+                ListView {
+                    vertical-stretch: 1;
+                    for ch in root.chapters : Rectangle {
+                        min-height: 60px;
+                        background: ch.active ? #1a2736cc : (ch-ta.pressed ? #1c2430cc : (ch-ta.has-hover ? #161a2199 : transparent));
+                        ch-ta := TouchArea { mouse-cursor: pointer; clicked => { root.select-chapter(ch.start-ms); } }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            spacing: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ch.title;
+                                color: ch.active ? #90caf9 : #f0f4f8;
+                                font-size: 18px;
+                                font-weight: ch.active ? 700 : 400;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                horizontal-stretch: 0;
+                                text: ch.time-text;
+                                color: ch.active ? #90caf9 : #aeb9c6;
+                                font-size: 16px;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                            }
+                        }
+                        Divider { y: parent.height - 1px; width: parent.width; }
+                    }
+                }
+
+                Divider {}
+                VerticalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 2px;
+
+                    HorizontalLayout {
+                        Text { horizontal-stretch: 1; text: "Вся книга · " + root.book-stats-text; color: #90caf9; font-size: 16px; font-weight: 600; }
+                        Text { horizontal-stretch: 1; text: root.elapsed-text + " / " + root.total-text; color: #90caf9; font-size: 16px; font-weight: 600; horizontal-alignment: right; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Rectangle {
+                            height: 44px;
+                            background: transparent;
+                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
+                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 11px, 0px, parent.width - 22px); y: 11px; width: 22px; height: 22px; border-radius: 11px; background: #90caf9; }
+                            book-seek := TouchArea {
+                                mouse-cursor: pointer;
+                                moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.is-seeking = true;
+                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.preview-seek-ratio(root.progress);
+                                    } else if (ev.kind == PointerEventKind.up) {
+                                        root.is-seeking = false;
+                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.seek-ratio(root.progress);
+                                    } else if (ev.kind == PointerEventKind.cancel) {
+                                        root.is-seeking = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        Text { horizontal-stretch: 1; text: "Глава"; color: #e0e6ed; font-size: 16px; font-weight: 600; }
+                        Text { horizontal-stretch: 1; text: root.chapter-elapsed-text + " / " + root.chapter-total-text; color: #e0e6ed; font-size: 16px; font-weight: 600; horizontal-alignment: right; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Rectangle {
+                            height: 46px;
+                            background: transparent;
+                            Rectangle { y: 19px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
+                            Rectangle { x: 0px; y: 19px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 10px; width: 26px; height: 26px; border-radius: 13px; background: #ffffff; }
+                            ch-seek := TouchArea {
+                                mouse-cursor: pointer;
+                                moved => { if (self.pressed) { root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); } }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.is-seeking = true;
+                                        root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.preview-chapter-ratio(root.chapter-progress);
+                                    } else if (ev.kind == PointerEventKind.up) {
+                                        root.is-seeking = false;
+                                        root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.seek-chapter-ratio(root.chapter-progress);
+                                    } else if (ev.kind == PointerEventKind.cancel) {
+                                        root.is-seeking = false;
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 HorizontalLayout {
-                    Text { horizontal-stretch: 1; text: "Глава"; color: #e0e6ed; font-size: 14px; font-weight: 600; }
-                    Text { horizontal-stretch: 1; text: root.chapter-elapsed-text + " / " + root.chapter-total-text; color: #e0e6ed; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
+                    spacing: 6px;
+                    ActionBtn { horizontal-stretch: 0.85; btn-height: 62px; icon-svg: Icons.prev-chapter; icon-sz: 23px; clicked => { root.prev-chapter(); } }
+                    ActionBtn { horizontal-stretch: 0.95; btn-height: 62px; font-sz: 17px; label: "-1м"; clicked => { root.skip-delta(-60000); } }
+                    ActionBtn { horizontal-stretch: 1.15; btn-height: 62px; font-sz: 18px; label: "-15с"; clicked => { root.skip-delta(-15000); } }
+                    ActionBtn { horizontal-stretch: 1.15; btn-height: 62px; font-sz: 18px; label: "+15с"; clicked => { root.skip-delta(15000); } }
+                    ActionBtn { horizontal-stretch: 0.95; btn-height: 62px; font-sz: 17px; label: "+1м"; clicked => { root.skip-delta(60000); } }
+                    ActionBtn { horizontal-stretch: 0.85; btn-height: 62px; icon-svg: Icons.next-chapter; icon-sz: 23px; clicked => { root.next-chapter(); } }
                 }
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    Rectangle {
-                        height: 40px;
-                        background: transparent;
-                        Rectangle { y: 16px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
-                        Rectangle { x: 0px; y: 16px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
-                        Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 11px, 0px, parent.width - 22px); y: 9px; width: 22px; height: 22px; border-radius: 11px; background: #ffffff; }
-                        ch-seek := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.is-seeking = false; root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.seek-chapter-ratio(root.chapter-progress); }
-                            moved => { if (self.pressed) { root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); } }
-                            pointer-event(ev) => {
-                                if (ev.kind == PointerEventKind.down) { root.is-seeking = true; }
-                                if (ev.kind == PointerEventKind.up) { root.is-seeking = false; root.seek-chapter-ratio(clamp(self.mouse-x / self.width, 0.0, 1.0)); }
-                            }
-                        }
+
+                if !root.is-left-handed : HorizontalLayout {
+                    spacing: 8px;
+                    SleepBtn { horizontal-stretch: 1.15; mode <=> root.sleep-timer-mode; label <=> root.sleep-timer-text; toggled(m) => { root.set-sleep-timer(m); } }
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        btn-height: 72px;
+                        font-sz: 19px;
+                        label: (Math.round(root.playback-speed * 10.0) / 10.0) + "x";
+                        clicked => { root.playback-speed = root.playback-speed >= 1.95 ? 1.0 : Math.round((root.playback-speed + 0.1) * 10.0) / 10.0; root.set-speed(root.playback-speed); }
+                        long-clicked => { root.playback-speed = 1.0; root.set-speed(1.0); }
+                    }
+                    ActionBtn {
+                        horizontal-stretch: 2.75;
+                        btn-height: 72px;
+                        font-sz: 23px;
+                        icon-svg: root.is-playing ? Icons.pause : Icons.play;
+                        icon-sz: 25px;
+                        label: root.is-playing ? "Пауза" : "Играть";
+                        primary: true;
+                        clicked => { root.toggle-play(); }
                     }
                 }
-            }
-
-            if !root.is-left-handed : HorizontalLayout {
-                spacing: 6px;
-                ActionBtn { horizontal-stretch: 0.85; btn-height: 54px; icon-svg: Icons.prev-chapter; icon-sz: 20px; clicked => { root.prev-chapter(); } }
-                ActionBtn { horizontal-stretch: 0.95; btn-height: 54px; font-sz: 15px; label: "-1м"; clicked => { root.skip-delta(-60000); } }
-                ActionBtn { horizontal-stretch: 1.15; btn-height: 54px; font-sz: 16px; label: "-15с"; clicked => { root.skip-delta(-15000); } }
-                ActionBtn { horizontal-stretch: 1.15; btn-height: 54px; font-sz: 16px; label: "+15с"; clicked => { root.skip-delta(15000); } }
-                ActionBtn { horizontal-stretch: 0.95; btn-height: 54px; font-sz: 15px; label: "+1м"; clicked => { root.skip-delta(60000); } }
-                ActionBtn { horizontal-stretch: 0.85; btn-height: 54px; icon-svg: Icons.next-chapter; icon-sz: 20px; clicked => { root.next-chapter(); } }
-            }
-            if root.is-left-handed : HorizontalLayout {
-                spacing: 6px;
-                ActionBtn { horizontal-stretch: 0.85; btn-height: 54px; icon-svg: Icons.prev-chapter; icon-sz: 20px; clicked => { root.prev-chapter(); } }
-                ActionBtn { horizontal-stretch: 1.15; btn-height: 54px; font-sz: 16px; label: "+15с"; clicked => { root.skip-delta(15000); } }
-                ActionBtn { horizontal-stretch: 1.15; btn-height: 54px; font-sz: 16px; label: "-15с"; clicked => { root.skip-delta(-15000); } }
-                ActionBtn { horizontal-stretch: 0.95; btn-height: 54px; font-sz: 15px; label: "+1м"; clicked => { root.skip-delta(60000); } }
-                ActionBtn { horizontal-stretch: 0.95; btn-height: 54px; font-sz: 15px; label: "-1м"; clicked => { root.skip-delta(-60000); } }
-                ActionBtn { horizontal-stretch: 0.85; btn-height: 54px; icon-svg: Icons.next-chapter; icon-sz: 20px; clicked => { root.next-chapter(); } }
-            }
-
-            if !root.is-left-handed : HorizontalLayout {
-                spacing: 8px;
-                SleepBtn { horizontal-stretch: 1.15; mode <=> root.sleep-timer-mode; label <=> root.sleep-timer-text; toggled(m) => { root.set-sleep-timer(m); } }
-                ActionBtn {
-                    horizontal-stretch: 1;
-                    btn-height: 64px;
-                    font-sz: 17px;
-                    label: (Math.round(root.playback-speed * 10.0) / 10.0) + "x";
-                    clicked => { root.playback-speed = root.playback-speed >= 1.95 ? 1.0 : Math.round((root.playback-speed + 0.1) * 10.0) / 10.0; root.set-speed(root.playback-speed); }
-                    long-clicked => { root.playback-speed = 1.0; root.set-speed(1.0); }
+                if root.is-left-handed : HorizontalLayout {
+                    spacing: 8px;
+                    ActionBtn {
+                        horizontal-stretch: 2.75;
+                        btn-height: 72px;
+                        font-sz: 23px;
+                        icon-svg: root.is-playing ? Icons.pause : Icons.play;
+                        icon-sz: 25px;
+                        label: root.is-playing ? "Пауза" : "Играть";
+                        primary: true;
+                        clicked => { root.toggle-play(); }
+                    }
+                    ActionBtn {
+                        horizontal-stretch: 1;
+                        btn-height: 72px;
+                        font-sz: 19px;
+                        label: (Math.round(root.playback-speed * 10.0) / 10.0) + "x";
+                        clicked => { root.playback-speed = root.playback-speed >= 1.95 ? 1.0 : Math.round((root.playback-speed + 0.1) * 10.0) / 10.0; root.set-speed(root.playback-speed); }
+                        long-clicked => { root.playback-speed = 1.0; root.set-speed(1.0); }
+                    }
+                    SleepBtn { horizontal-stretch: 1.15; mode <=> root.sleep-timer-mode; label <=> root.sleep-timer-text; toggled(m) => { root.set-sleep-timer(m); } }
                 }
-                ActionBtn {
-                    horizontal-stretch: 2.75;
-                    btn-height: 64px;
-                    font-sz: 20px;
-                    icon-svg: root.is-playing ? Icons.pause : Icons.play;
-                    icon-sz: 22px;
-                    label: root.is-playing ? "Пауза" : "Играть";
-                    primary: true;
-                    clicked => { root.toggle-play(); }
-                }
-            }
-            if root.is-left-handed : HorizontalLayout {
-                spacing: 8px;
-                ActionBtn {
-                    horizontal-stretch: 2.75;
-                    btn-height: 64px;
-                    font-sz: 20px;
-                    icon-svg: root.is-playing ? Icons.pause : Icons.play;
-                    icon-sz: 22px;
-                    label: root.is-playing ? "Пауза" : "Играть";
-                    primary: true;
-                    clicked => { root.toggle-play(); }
-                }
-                ActionBtn {
-                    horizontal-stretch: 1;
-                    btn-height: 64px;
-                    font-sz: 17px;
-                    label: (Math.round(root.playback-speed * 10.0) / 10.0) + "x";
-                    clicked => { root.playback-speed = root.playback-speed >= 1.95 ? 1.0 : Math.round((root.playback-speed + 0.1) * 10.0) / 10.0; root.set-speed(root.playback-speed); }
-                    long-clicked => { root.playback-speed = 1.0; root.set-speed(1.0); }
-                }
-                SleepBtn { horizontal-stretch: 1.15; mode <=> root.sleep-timer-mode; label <=> root.sleep-timer-text; toggled(m) => { root.set-sleep-timer(m); } }
             }
         }
 
@@ -943,15 +988,15 @@ export component AppWindow inherits Window {
                     padding-right: 4px;
                     padding-top: 2px;
                     padding-bottom: 2px;
-                    spacing: 2px;
-                    Text { text: root.catalog-status-text; color: #90caf9; font-size: 14px; font-weight: 600; overflow: elide; }
+                    spacing: 3px;
+                    Text { text: root.catalog-status-text; color: #90caf9; font-size: 16px; font-weight: 600; overflow: elide; }
                     HorizontalLayout {
-                        spacing: 5px;
+                        spacing: 6px;
                         VerticalLayout {
                             alignment: center;
                             SvgIcon {
-                                width: 13px;
-                                height: 13px;
+                                width: 15px;
+                                height: 15px;
                                 svg-data: root.p2p-on-ac ? Icons.bolt : Icons.battery;
                                 icon-color: root.p2p-on-ac ? #81c784 : #9aa5b1;
                             }
@@ -960,30 +1005,31 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             text: root.p2p-summary-text != "" ? root.p2p-summary-text : "DHT + P2P готов к загрузке";
                             color: #9aa5b1;
-                            font-size: 13px;
+                            font-size: 15px;
                             overflow: elide;
                         }
                     }
                 }
-                ActionBtn { width: 48px; btn-height: 44px; icon-svg: Icons.refresh; icon-sz: 19px; clicked => { root.catalog-reload(); } }
+                ActionBtn { width: 54px; btn-height: 50px; icon-svg: Icons.refresh; icon-sz: 22px; clicked => { root-focus.focus(); root.catalog-reload(); } }
             }
 
             HorizontalLayout {
                 spacing: 6px;
                 LineEdit {
                     horizontal-stretch: 1;
-                    height: 46px;
-                    font-size: 16px;
+                    height: 52px;
+                    font-size: 18px;
                     text <=> root.catalog-search-text;
                     placeholder-text: "Поиск в каталоге: автор, книга, чтец...";
                     edited(text) => { root.catalog-search-changed(text); }
                 }
                 if root.catalog-search-text != "" : ActionBtn {
-                    width: 46px;
-                    btn-height: 46px;
+                    width: 52px;
+                    btn-height: 52px;
                     icon-svg: Icons.close;
-                    icon-sz: 18px;
+                    icon-sz: 21px;
                     clicked => {
+                        root-focus.focus();
                         root.catalog-search-text = "";
                         root.catalog-search-changed("");
                     }
@@ -997,7 +1043,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 24px;
                     text: "В каталоге ничего не найдено или файл catalog.abidx.zst не подключен";
                     color: #8e99a4;
-                    font-size: 16px;
+                    font-size: 18px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -1007,32 +1053,32 @@ export component AppWindow inherits Window {
             if root.catalog-books.length > 0 : ListView {
                 vertical-stretch: 1;
                 for item in root.catalog-books : BookCardArea {
-                    height: 98px;
-                    clip: true;
-                    clicked => { root.open-catalog-book-dialog(item.index); }
-                    long-clicked => { root.catalog-action(item.index); }
+                    min-height: 108px;
+                    clicked => { root-focus.focus(); root.open-catalog-book-dialog(item.index); }
+                    long-clicked => { root-focus.focus(); root.catalog-action(item.index); }
                     VerticalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 5px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 6px;
                         HorizontalLayout {
                             spacing: 6px;
                             Text {
                                 horizontal-stretch: 1;
                                 text: item.title;
                                 color: #ffffff;
-                                font-size: 17px;
+                                font-size: 19px;
                                 font-weight: 700;
-                                overflow: elide;
+                                wrap: word-wrap;
                                 vertical-alignment: center;
                             }
                             if item.p2p-state == 3 : VerticalLayout {
-                                alignment: center;
+                                alignment: start;
+                                padding-top: 3px;
                                 SvgIcon {
-                                    width: 15px;
-                                    height: 15px;
+                                    width: 17px;
+                                    height: 17px;
                                     svg-data: Icons.check;
                                     icon-color: #81c784;
                                 }
@@ -1041,19 +1087,19 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 0;
                                 text: item.status-text;
                                 color: item.p2p-state == 3 ? #81c784 : (item.p2p-state == 4 ? #ef5350 : #90caf9);
-                                font-size: 13px;
+                                font-size: 15px;
                                 font-weight: 700;
-                                vertical-alignment: center;
+                                vertical-alignment: top;
                             }
                         }
-                        Text { text: item.reader != "" ? (item.author + " • " + item.reader) : item.author; color: #b8c4d0; font-size: 14px; overflow: elide; }
-                        Text { text: item.meta-text; color: #7cb7f0; font-size: 13px; overflow: elide; }
+                        Text { text: item.reader != "" ? (item.author + " • " + item.reader) : item.author; color: #b8c4d0; font-size: 16px; wrap: word-wrap; }
+                        Text { text: item.meta-text; color: #7cb7f0; font-size: 15px; wrap: word-wrap; }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
                     if item.progress > 0.0 && item.p2p-state != 3 : Rectangle {
                         x: 0px;
-                        y: parent.height - 2.5px;
-                        height: 2.5px;
+                        y: parent.height - 3px;
+                        height: 3px;
                         width: parent.width * clamp(item.progress, 0.0, 1.0);
                         background: #90caf9;
                     }
@@ -1062,16 +1108,16 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 0px;
-                SubTab { horizontal-stretch: 1; label: "Все"; active: root.catalog-codec-filter == 0; clicked => { root.catalog-codec-filter = 0; root.catalog-filter-changed(0, root.catalog-only-seeds); } }
-                SubTab { horizontal-stretch: 1; label: "Opus"; active: root.catalog-codec-filter == 1; clicked => { root.catalog-codec-filter = 1; root.catalog-filter-changed(1, root.catalog-only-seeds); } }
-                SubTab { horizontal-stretch: 1; label: "MP3"; active: root.catalog-codec-filter == 3; clicked => { root.catalog-codec-filter = 3; root.catalog-filter-changed(3, root.catalog-only-seeds); } }
-                SubTab { horizontal-stretch: 1; label: "M4B"; active: root.catalog-codec-filter == 2; clicked => { root.catalog-codec-filter = 2; root.catalog-filter-changed(2, root.catalog-only-seeds); } }
+                SubTab { horizontal-stretch: 0.9; label: "Все"; active: root.catalog-codec-filter == 0; clicked => { root-focus.focus(); root.catalog-codec-filter = 0; root.catalog-filter-changed(0, root.catalog-only-seeds); } }
+                SubTab { horizontal-stretch: 1; label: "Opus"; active: root.catalog-codec-filter == 1; clicked => { root-focus.focus(); root.catalog-codec-filter = 1; root.catalog-filter-changed(1, root.catalog-only-seeds); } }
+                SubTab { horizontal-stretch: 1; label: "MP3"; active: root.catalog-codec-filter == 3; clicked => { root-focus.focus(); root.catalog-codec-filter = 3; root.catalog-filter-changed(3, root.catalog-only-seeds); } }
+                SubTab { horizontal-stretch: 1; label: "M4B"; active: root.catalog-codec-filter == 2; clicked => { root-focus.focus(); root.catalog-codec-filter = 2; root.catalog-filter-changed(2, root.catalog-only-seeds); } }
                 SubTab {
-                    horizontal-stretch: 1.35;
+                    horizontal-stretch: 1.45;
                     icon-svg: root.catalog-only-seeds ? Icons.check : "";
                     label: root.catalog-only-seeds ? "Сиды" : "Без сидов";
                     active: root.catalog-only-seeds;
-                    clicked => { root.catalog-only-seeds = !root.catalog-only-seeds; root.catalog-filter-changed(root.catalog-codec-filter, root.catalog-only-seeds); }
+                    clicked => { root-focus.focus(); root.catalog-only-seeds = !root.catalog-only-seeds; root.catalog-filter-changed(root.catalog-codec-filter, root.catalog-only-seeds); }
                 }
             }
         }
@@ -1086,20 +1132,20 @@ export component AppWindow inherits Window {
                 padding-right: 4px;
                 padding-top: 4px;
                 padding-bottom: 4px;
-                spacing: 3px;
+                spacing: 4px;
                 Text {
                     text: root.downloads-count > 0 ? ("Закачки: " + root.downloads-count) : "Закачки";
                     color: #ffffff;
-                    font-size: 17px;
+                    font-size: 20px;
                     font-weight: 700;
                 }
                 HorizontalLayout {
-                    spacing: 5px;
+                    spacing: 6px;
                     VerticalLayout {
                         alignment: center;
                         SvgIcon {
-                            width: 13px;
-                            height: 13px;
+                            width: 15px;
+                            height: 15px;
                             svg-data: root.p2p-on-ac ? Icons.bolt : Icons.battery;
                             icon-color: root.p2p-on-ac ? #81c784 : #9aa5b1;
                         }
@@ -1108,7 +1154,7 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         text: root.p2p-summary-text != "" ? root.p2p-summary-text : "DHT + P2P готов к загрузке";
                         color: #9aa5b1;
-                        font-size: 13px;
+                        font-size: 15px;
                         overflow: elide;
                     }
                 }
@@ -1122,7 +1168,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 24px;
                     text: "Активных закачек нет.\nНажмите на книгу в Каталоге, чтобы открыть описание и скачать";
                     color: #8e99a4;
-                    font-size: 16px;
+                    font-size: 18px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -1132,37 +1178,36 @@ export component AppWindow inherits Window {
             if root.download-books.length > 0 : ListView {
                 vertical-stretch: 1;
                 for dl in root.download-books : BookCardArea {
-                    height: 102px;
-                    clip: true;
-                    clicked => { root.open-download-book-dialog(dl.info-hash); }
-                    long-clicked => { root.download-toggle-pause(dl.info-hash); }
+                    min-height: 108px;
+                    clicked => { root-focus.focus(); root.open-download-book-dialog(dl.info-hash); }
+                    long-clicked => { root-focus.focus(); root.download-toggle-pause(dl.info-hash); }
                     VerticalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 5px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 6px;
                         Text {
                             text: dl.title;
                             color: #ffffff;
-                            font-size: 17px;
+                            font-size: 19px;
                             font-weight: 700;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
                         if dl.author != "" || dl.meta-text != "" : Text {
                             text: dl.author != ""
                                 ? (dl.reader != "" ? (dl.author + " • " + dl.reader) : dl.author)
                                 : dl.meta-text;
                             color: #b8c4d0;
-                            font-size: 14px;
-                            overflow: elide;
+                            font-size: 16px;
+                            wrap: word-wrap;
                         }
                         Text {
                             text: dl.status-text;
                             color: dl.p2p-state == 3 ? #81c784 : (dl.p2p-state == 4 ? #ef5350 : #90caf9);
-                            font-size: 13px;
+                            font-size: 15px;
                             font-weight: 600;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
                     }
                     Divider { y: parent.height - 1px; width: parent.width; }
@@ -1181,38 +1226,42 @@ export component AppWindow inherits Window {
         if !root.show-hand-picker : HorizontalLayout {
             spacing: 0px;
             BottomTab {
-                horizontal-stretch: 1;
+                horizontal-stretch: 1.05;
                 label: "Библиотека";
                 active: root.active-tab == 0 && !root.show-folder-picker;
                 clicked => {
+                    root-focus.focus();
                     root.show-folder-picker = false;
                     root.active-tab = 0;
                     root.refresh-library-status();
                 }
             }
             BottomTab {
-                horizontal-stretch: 1;
+                horizontal-stretch: 0.85;
                 label: "Плеер";
                 active: root.active-tab == 1 && !root.show-folder-picker;
                 clicked => {
+                    root-focus.focus();
                     root.show-folder-picker = false;
                     root.active-tab = 1;
                 }
             }
             BottomTab {
-                horizontal-stretch: 1;
+                horizontal-stretch: 0.95;
                 label: "Каталог";
                 active: root.active-tab == 2 && !root.show-folder-picker;
                 clicked => {
+                    root-focus.focus();
                     root.show-folder-picker = false;
                     root.active-tab = 2;
                 }
             }
             BottomTab {
-                horizontal-stretch: 1.05;
+                horizontal-stretch: 1.15;
                 label: root.downloads-count > 0 ? ("Закачки (" + root.downloads-count + ")") : "Закачки";
                 active: root.active-tab == 3 && !root.show-folder-picker;
                 clicked => {
+                    root-focus.focus();
                     root.show-folder-picker = false;
                     root.active-tab = 3;
                 }
@@ -1223,27 +1272,34 @@ export component AppWindow inherits Window {
     if root.show-battery-dl-dialog : Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000b0;
-        TouchArea {}
+        background: #000000b8;
+        TouchArea {
+            clicked => {
+                root.show-battery-dl-dialog = false;
+                root.pending-dl-index = -1;
+                root.pending-dl-hash = "";
+            }
+        }
         Rectangle {
-            width: min(parent.width - 36px, 360px);
-            height: 224px;
+            width: min(parent.width - 28px, 410px);
+            height: min(parent.height - 64px, bat-dialog-layout.preferred-height);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: max(24px, (parent.height - self.height) * 0.3);
             background: #1c242d;
-            border-radius: 14px;
+            border-radius: 16px;
             border-width: 1px;
             border-color: #2f3b47;
-            VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
+            TouchArea {}
+            bat-dialog-layout := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     VerticalLayout {
                         alignment: center;
                         SvgIcon {
-                            width: 20px;
-                            height: 20px;
+                            width: 23px;
+                            height: 23px;
                             svg-data: Icons.battery;
                             icon-color: #ffb74d;
                         }
@@ -1252,8 +1308,9 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         text: "Закачка от аккумулятора";
                         color: #ffffff;
-                        font-size: 18px;
+                        font-size: 20px;
                         font-weight: 700;
+                        wrap: word-wrap;
                         vertical-alignment: center;
                     }
                 }
@@ -1262,28 +1319,29 @@ export component AppWindow inherits Window {
                         ? ("P2P-закачка активно разряжает аккумулятор. Скачать «" + root.pending-dl-title + "» без зарядки?")
                         : "P2P-закачка активно разряжает аккумулятор. Продолжить без зарядки?";
                     color: #b8c4d0;
-                    font-size: 14px;
+                    font-size: 16px;
                     wrap: word-wrap;
-                    vertical-stretch: 1;
                 }
                 if !root.is-left-handed : HorizontalLayout {
                     spacing: 10px;
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 44px;
-                        font-sz: 15px;
+                        btn-height: 52px;
+                        font-sz: 17px;
                         label: "Отмена";
                         clicked => {
                             root.show-battery-dl-dialog = false;
                             root.pending-dl-index = -1;
+                            root.pending-dl-hash = "";
                         }
                     }
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 44px;
-                        font-sz: 15px;
+                        btn-height: 52px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.download;
+                        icon-sz: 20px;
                         label: "Скачать";
                         clicked => {
                             root.show-battery-dl-dialog = false;
@@ -1295,10 +1353,11 @@ export component AppWindow inherits Window {
                     spacing: 10px;
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 44px;
-                        font-sz: 15px;
+                        btn-height: 52px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.download;
+                        icon-sz: 20px;
                         label: "Скачать";
                         clicked => {
                             root.show-battery-dl-dialog = false;
@@ -1307,12 +1366,13 @@ export component AppWindow inherits Window {
                     }
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 44px;
-                        font-sz: 15px;
+                        btn-height: 52px;
+                        font-sz: 17px;
                         label: "Отмена";
                         clicked => {
                             root.show-battery-dl-dialog = false;
                             root.pending-dl-index = -1;
+                            root.pending-dl-hash = "";
                         }
                     }
                 }
@@ -1331,145 +1391,163 @@ export component AppWindow inherits Window {
             }
         }
         Rectangle {
-            width: min(parent.width - 28px, 400px);
-            height: min(parent.height - 96px, 520px);
+            width: min(parent.width - 24px, 460px);
+            height: min(parent.height - 72px, 600px);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: max(24px, (parent.height - self.height) * 0.35);
             background: #1c242d;
-            border-radius: 14px;
+            border-radius: 16px;
             border-width: 1px;
             border-color: #2f3b47;
             TouchArea {}
             VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                padding: 18px;
+                spacing: 12px;
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     Text {
                         horizontal-stretch: 1;
                         text: root.dialog-title;
                         color: #ffffff;
-                        font-size: 18px;
+                        font-size: 20px;
                         font-weight: 700;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }
-                    ActionBtn {
-                        width: 38px;
-                        btn-height: 38px;
-                        icon-svg: Icons.close;
-                        icon-sz: 18px;
-                        clicked => {
-                            root.dialog-confirm-delete = false;
-                            root.show-book-dialog = false;
+                    VerticalLayout {
+                        alignment: start;
+                        ActionBtn {
+                            width: 44px;
+                            btn-height: 44px;
+                            icon-svg: Icons.close;
+                            icon-sz: 21px;
+                            clicked => {
+                                root.dialog-confirm-delete = false;
+                                root.show-book-dialog = false;
+                            }
                         }
                     }
                 }
-                if root.dialog-author != "" : Text {
-                    text: root.dialog-reader != "" ? (root.dialog-author + " • " + root.dialog-reader) : root.dialog-author;
-                    color: #b8c4d0;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-                if root.dialog-meta != "" : Text {
-                    text: root.dialog-meta;
-                    color: #7cb7f0;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                if root.dialog-status != "" : Text {
-                    text: root.dialog-status;
-                    color: (root.dialog-p2p-state == 3 || root.dialog-is-finished) ? #81c784 : (root.dialog-p2p-state == 4 ? #ef5350 : #90caf9);
-                    font-size: 13px;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                Divider {}
                 Flickable {
                     vertical-stretch: 1;
-                    content-height: desc-txt.preferred-height;
-                    desc-txt := Text {
+                    content-height: dialog-scroll-body.preferred-height;
+                    dialog-scroll-body := VerticalLayout {
                         width: parent.width;
-                        text: root.dialog-description != "" ? root.dialog-description : "Описание отсутствует";
-                        color: #d0d8e0;
-                        font-size: 14px;
-                        wrap: word-wrap;
+                        spacing: 8px;
+                        if root.dialog-author != "" : Text {
+                            text: root.dialog-reader != "" ? (root.dialog-author + " • " + root.dialog-reader) : root.dialog-author;
+                            color: #b8c4d0;
+                            font-size: 16px;
+                            wrap: word-wrap;
+                        }
+                        if root.dialog-meta != "" : Text {
+                            text: root.dialog-meta;
+                            color: #7cb7f0;
+                            font-size: 15px;
+                            wrap: word-wrap;
+                        }
+                        if root.dialog-status != "" : Text {
+                            text: root.dialog-status;
+                            color: (root.dialog-p2p-state == 3 || root.dialog-is-finished) ? #81c784 : (root.dialog-p2p-state == 4 ? #ef5350 : #90caf9);
+                            font-size: 15px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        Divider {}
+                        Text {
+                            text: root.dialog-description != "" ? root.dialog-description : "Описание отсутствует";
+                            color: #d0d8e0;
+                            font-size: 16px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
                 Divider {}
 
                 // Действия для книги из Каталога
                 if root.dialog-source == 0 && !root.is-left-handed : HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         icon-svg: Icons.pause;
+                        icon-sz: 20px;
                         label: "Стоп";
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-action(root.dialog-catalog-index);
                         }
                     }
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1.5;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-play(root.dialog-catalog-index);
                         }
                     }
                     if root.dialog-p2p-state != 3 : ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: root.dialog-p2p-state == 0 || root.dialog-p2p-state == 2 || root.dialog-p2p-state == 4;
                         icon-svg: root.dialog-p2p-state == 1 ? Icons.pause : (root.dialog-p2p-state == 2 ? Icons.play : (root.dialog-p2p-state == 4 ? Icons.refresh : Icons.download));
+                        icon-sz: 20px;
                         label: root.dialog-action-label;
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-action(root.dialog-catalog-index);
                         }
                     }
                 }
                 if root.dialog-source == 0 && root.is-left-handed : HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1.5;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-play(root.dialog-catalog-index);
                         }
                     }
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         icon-svg: Icons.pause;
+                        icon-sz: 20px;
                         label: "Стоп";
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-action(root.dialog-catalog-index);
                         }
                     }
                     if root.dialog-p2p-state != 3 : ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: root.dialog-p2p-state == 0 || root.dialog-p2p-state == 2 || root.dialog-p2p-state == 4;
                         icon-svg: root.dialog-p2p-state == 1 ? Icons.pause : (root.dialog-p2p-state == 2 ? Icons.play : (root.dialog-p2p-state == 4 ? Icons.refresh : Icons.download));
+                        icon-sz: 20px;
                         label: root.dialog-action-label;
                         clicked => {
+                            root.dialog-confirm-delete = false;
                             root.show-book-dialog = false;
                             root.catalog-action(root.dialog-catalog-index);
                         }
@@ -1481,11 +1559,12 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 14px;
+                        btn-height: 55px;
+                        font-sz: 16px;
                         danger: root.dialog-confirm-delete;
                         icon-svg: Icons.trash;
-                        label: root.dialog-confirm-delete ? "Подтвердить?" : "Удалить";
+                        icon-sz: 19px;
+                        label: root.dialog-confirm-delete ? "Точно?" : "Удалить";
                         clicked => {
                             if (!root.dialog-confirm-delete) {
                                 root.dialog-confirm-delete = true;
@@ -1498,9 +1577,10 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 0.9;
-                        btn-height: 48px;
-                        font-sz: 14px;
+                        btn-height: 55px;
+                        font-sz: 16px;
                         icon-svg: Icons.pause;
+                        icon-sz: 19px;
                         label: "Стоп";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1510,10 +1590,11 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1.3;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1523,10 +1604,11 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog-p2p-state != 3 : ActionBtn {
                         horizontal-stretch: 1.3;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: root.dialog-p2p-state == 2 || root.dialog-p2p-state == 4;
                         icon-svg: root.dialog-p2p-state == 1 ? Icons.pause : (root.dialog-p2p-state == 4 ? Icons.refresh : Icons.play);
+                        icon-sz: 20px;
                         label: root.dialog-action-label;
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1539,10 +1621,11 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 1.3;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1552,9 +1635,10 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog-p2p-state == 3 : ActionBtn {
                         horizontal-stretch: 0.9;
-                        btn-height: 48px;
-                        font-sz: 14px;
+                        btn-height: 55px;
+                        font-sz: 16px;
                         icon-svg: Icons.pause;
+                        icon-sz: 19px;
                         label: "Стоп";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1564,10 +1648,11 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog-p2p-state != 3 : ActionBtn {
                         horizontal-stretch: 1.3;
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: root.dialog-p2p-state == 2 || root.dialog-p2p-state == 4;
                         icon-svg: root.dialog-p2p-state == 1 ? Icons.pause : (root.dialog-p2p-state == 4 ? Icons.refresh : Icons.play);
+                        icon-sz: 20px;
                         label: root.dialog-action-label;
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1577,11 +1662,12 @@ export component AppWindow inherits Window {
                     }
                     ActionBtn {
                         horizontal-stretch: 1;
-                        btn-height: 48px;
-                        font-sz: 14px;
+                        btn-height: 55px;
+                        font-sz: 16px;
                         danger: root.dialog-confirm-delete;
                         icon-svg: Icons.trash;
-                        label: root.dialog-confirm-delete ? "Подтвердить?" : "Удалить";
+                        icon-sz: 19px;
+                        label: root.dialog-confirm-delete ? "Точно?" : "Удалить";
                         clicked => {
                             if (!root.dialog-confirm-delete) {
                                 root.dialog-confirm-delete = true;
@@ -1596,12 +1682,13 @@ export component AppWindow inherits Window {
 
                 // Действия для книги из Библиотеки
                 if root.dialog-source == 2 && !root.is-left-handed : VerticalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     ActionBtn {
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1614,11 +1701,12 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         ActionBtn {
                             horizontal-stretch: 1;
-                            btn-height: 44px;
-                            font-sz: 14px;
+                            btn-height: 50px;
+                            font-sz: 16px;
                             danger: root.dialog-confirm-delete;
                             icon-svg: Icons.trash;
-                            label: root.dialog-confirm-delete ? "Подтвердить?" : "Удалить";
+                            icon-sz: 19px;
+                            label: root.dialog-confirm-delete ? "Точно?" : "Удалить";
                             clicked => {
                                 if (!root.dialog-confirm-delete) {
                                     root.dialog-confirm-delete = true;
@@ -1631,9 +1719,10 @@ export component AppWindow inherits Window {
                         }
                         ActionBtn {
                             horizontal-stretch: 1.3;
-                            btn-height: 44px;
-                            font-sz: 14px;
+                            btn-height: 50px;
+                            font-sz: 16px;
                             icon-svg: root.dialog-is-finished ? Icons.refresh : Icons.check;
+                            icon-sz: 19px;
                             label: root.dialog-is-finished ? "В неначатые" : "Прослушано";
                             clicked => {
                                 root.dialog-confirm-delete = false;
@@ -1644,12 +1733,13 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.dialog-source == 2 && root.is-left-handed : VerticalLayout {
-                    spacing: 8px;
+                    spacing: 10px;
                     ActionBtn {
-                        btn-height: 48px;
-                        font-sz: 15px;
+                        btn-height: 55px;
+                        font-sz: 17px;
                         primary: true;
                         icon-svg: Icons.play;
+                        icon-sz: 20px;
                         label: "Слушать";
                         clicked => {
                             root.dialog-confirm-delete = false;
@@ -1662,9 +1752,10 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         ActionBtn {
                             horizontal-stretch: 1.3;
-                            btn-height: 44px;
-                            font-sz: 14px;
+                            btn-height: 50px;
+                            font-sz: 16px;
                             icon-svg: root.dialog-is-finished ? Icons.refresh : Icons.check;
+                            icon-sz: 19px;
                             label: root.dialog-is-finished ? "В неначатые" : "Прослушано";
                             clicked => {
                                 root.dialog-confirm-delete = false;
@@ -1674,11 +1765,12 @@ export component AppWindow inherits Window {
                         }
                         ActionBtn {
                             horizontal-stretch: 1;
-                            btn-height: 44px;
-                            font-sz: 14px;
+                            btn-height: 50px;
+                            font-sz: 16px;
                             danger: root.dialog-confirm-delete;
                             icon-svg: Icons.trash;
-                            label: root.dialog-confirm-delete ? "Подтвердить?" : "Удалить";
+                            icon-sz: 19px;
+                            label: root.dialog-confirm-delete ? "Точно?" : "Удалить";
                             clicked => {
                                 if (!root.dialog-confirm-delete) {
                                     root.dialog-confirm-delete = true;

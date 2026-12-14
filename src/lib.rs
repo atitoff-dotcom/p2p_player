@@ -1414,11 +1414,15 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             p2p_t.set_external_power(on_ac);
             u.set_p2p_on_ac(on_ac);
             let (dl_cnt, seed_cnt, dl_bps, ul_bps) = p2p_t.active_summary();
-            let (dht_nodes, dht_reqs) = p2p_t.dht_stats();
-            let dht_label = if dht_nodes > 0 {
-                format!("DHT: {} узлов", dht_nodes)
-            } else if dht_reqs > 0 {
-                format!("DHT: поиск узлов ({})...", dht_reqs)
+            let dht = p2p_t.dht_stats();
+            let dht_label = if dht.good_nodes > 0 {
+                format!("DHT: {}/{} узлов", dht.good_nodes, dht.total_nodes)
+            } else if dht.total_nodes > 0 && dht.outstanding_requests > 0 {
+                format!("DHT: 0/{} (поиск...)", dht.total_nodes)
+            } else if dht.total_nodes > 0 {
+                format!("DHT: 0/{} узлов", dht.total_nodes)
+            } else if dht.outstanding_requests > 0 {
+                format!("DHT: поиск узлов ({})...", dht.outstanding_requests)
             } else {
                 "DHT: подключение...".to_string()
             };
