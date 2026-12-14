@@ -13,7 +13,7 @@ use thiserror::Error;
 pub const MAGIC_CATALOG: &[u8; 8] = b"ABIDX\x04\x00\x00";
 pub const MAGIC_DELTA: &[u8; 8] = b"ABDLT\x04\x00\x00";
 pub const MAGIC_STORE: &[u8; 8] = b"ABSTR\x04\x00\x00";
-pub const CATALOG_DICT: &[u8] = include_bytes!("../../tools/db/keys/catalog.dict");
+pub const CATALOG_DICT: &[u8] = include_bytes!("../assets/catalog.dict");
 pub const HEADER_LEN: usize = 128;
 pub const DEFAULT_PUBLISHER_PUBKEY_HEX: &str =
     "f52da618bf33258de11332271c06097a1faf0cda1feb9dd8d1d354237692c971";
