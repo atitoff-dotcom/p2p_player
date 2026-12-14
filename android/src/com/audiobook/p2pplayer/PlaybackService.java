@@ -4,6 +4,10 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.graphics.*;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.MediaMetadata;
 import android.media.session.*;
 import android.net.wifi.WifiManager;
@@ -20,6 +24,12 @@ public class PlaybackService extends Service {
     private static volatile boolean cPlay = false;
     private static volatile boolean cP2pActive = false;
     private static volatile float cSpeed = 1.0f;
+    private static volatile boolean cSleepActive = false;
+    private static SensorManager shakeMgr;
+    private static SensorEventListener shakeListener;
+    private static long lastShakeMs = 0L;
+    private static long firstShakeMs = 0L;
+    private static int shakeHits = 0;
     private static WifiManager.MulticastLock mcastLock;
     private MediaSession session;
     private PowerManager.WakeLock wakeLock;
@@ -27,6 +37,75 @@ public class PlaybackService extends Service {
 
     public static native void nativeOnAction(int action, long arg);
 
+
+    public static synchronized void setSleepTimerActive(Context ctx, boolean active) {
+        cSleepActive = active;
+        if (ctx == null) ctx = inst;
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        try {
+            if (active) {
+                if (shakeListener == null) {
+                    shakeMgr = (SensorManager) appCtx.getSystemService(Context.SENSOR_SERVICE);
+                    if (shakeMgr == null) return;
+                    Sensor accel = shakeMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                    if (accel == null) return;
+                    shakeListener = new SensorEventListener() {
+                        @Override public void onSensorChanged(SensorEvent event) {
+                            if (!cSleepActive || event == null || event.values == null || event.values.length < 3) return;
+                            float gx = event.values[0] / SensorManager.GRAVITY_EARTH;
+                            float gy = event.values[1] / SensorManager.GRAVITY_EARTH;
+                            float gz = event.values[2] / SensorManager.GRAVITY_EARTH;
+                            float gForce = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+                            if (gForce > 2.1f) {
+                                long now = SystemClock.elapsedRealtime();
+                                if (now - lastShakeMs < 1500L) return;
+                                if (now - firstShakeMs > 700L) {
+                                    shakeHits = 0;
+                                    firstShakeMs = now;
+                                }
+                                shakeHits++;
+                                if (shakeHits >= 2) {
+                                    shakeHits = 0;
+                                    lastShakeMs = now;
+                                    try { nativeOnAction(8, 0L); } catch (Throwable ignored) {}
+                                    vibrateShort(appCtx);
+                                }
+                            }
+                        }
+                        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+                    };
+                    shakeMgr.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI);
+                }
+            } else {
+                unregisterShake();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static synchronized void unregisterShake() {
+        try {
+            if (shakeMgr != null && shakeListener != null) {
+                shakeMgr.unregisterListener(shakeListener);
+            }
+        } catch (Throwable ignored) {}
+        shakeListener = null;
+        shakeHits = 0;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void vibrateShort(Context ctx) {
+        try {
+            Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null && vib.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vib.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE));
+                } else {
+                    vib.vibrate(45L);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public static synchronized void setMulticastLock(Context ctx, boolean acquire) {
         if (ctx == null) ctx = inst;
@@ -161,6 +240,7 @@ public class PlaybackService extends Service {
     }
 
     @Override public void onDestroy() {
+        unregisterShake();
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
         if (session != null) { session.setActive(false); session.release(); session = null; }
         if (inst == this) inst = null;

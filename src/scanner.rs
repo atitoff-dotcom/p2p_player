@@ -247,6 +247,37 @@ pub fn parse_filename_parts(
     }
 }
 
+fn has_cyrillic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+fn is_valid_chapter_tag(tag: &str, book_title: &str, stem: &str) -> bool {
+    let t = tag.trim();
+    if t.is_empty() || JUNK_TAG_RE.is_match(t) || t.eq_ignore_ascii_case(book_title.trim()) {
+        return false;
+    }
+    if t.contains('\u{FFFD}') {
+        return false;
+    }
+    let q_count = t.chars().filter(|&c| c == '?').count();
+    if q_count >= 3 && q_count * 2 >= t.chars().count() {
+        return false;
+    }
+    static GENERIC_TRACK_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:(?:audio\s*)?track|трек|дорожка)\s*[-_#№.]?\s*\d+$|^\d{1,5}$").unwrap()
+    });
+    if GENERIC_TRACK_TAG_RE.is_match(t) && stem.chars().any(|c| c.is_alphabetic()) {
+        return false;
+    }
+    if has_cyrillic(t) {
+        return true;
+    }
+    if has_cyrillic(stem) && !has_cyrillic(t) {
+        return false;
+    }
+    true
+}
+
 fn clean_chapter_titles(titles: &[String]) -> Vec<String> {
     if titles.len() <= 1 {
         return titles.to_vec();
@@ -262,6 +293,9 @@ fn clean_chapter_titles(titles: &[String]) -> Vec<String> {
     }
     let common = &first[..prefix_len];
     static PREF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*[\s\-_—–\.])").unwrap());
+    static KEEP_CHAP_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:глава|часть|том|книга|раздел|эпизод|рассказ|выпуск|chapter|part|book|volume|episode|section)$").unwrap()
+    });
     let sep_pref = if let Some(caps) = PREF_RE.captures(common) {
         let p = caps.get(1).map_or("", |m| m.as_str());
         if p.chars().count() >= 4 {
@@ -273,8 +307,12 @@ fn clean_chapter_titles(titles: &[String]) -> Vec<String> {
         ""
     };
 
+    let pref_word = sep_pref.trim_matches(|c: char| {
+        c.is_whitespace() || c == '/' || c == '-' || c == '_' || c == '—' || c == '–' || c == '.' || c == ':'
+    });
     if sep_pref.is_empty()
-        || PART_DIR_RE.is_match(sep_pref.trim_end_matches(|c: char| c == '/' || c.is_whitespace()))
+        || PART_DIR_RE.is_match(pref_word)
+        || KEEP_CHAP_PREFIX_RE.is_match(pref_word)
     {
         return titles.to_vec();
     }
@@ -1264,6 +1302,19 @@ pub fn build_book(
     let mut seen_leaf_dirs: HashSet<(String, String)> = HashSet::new();
     let mut seen_single_leaf: HashSet<String> = HashSet::new();
 
+    // If every track in a multi-track book has the exact same TIT2 tag, it's a book/album title, not a chapter title.
+    let all_same_title_tag = files.len() > 1 && {
+        let first_t = files.first().and_then(|f| clean_tag_val(f.title.clone()));
+        match first_t {
+            Some(ref ft) => files.iter().all(|f| {
+                clean_tag_val(f.title.clone())
+                    .map(|t| t.eq_ignore_ascii_case(ft))
+                    .unwrap_or(false)
+            }),
+            None => false,
+        }
+    };
+
     for (idx, f) in files.iter().enumerate() {
         if !f.chapters.is_empty() {
             for (ct, cms) in &f.chapters {
@@ -1328,10 +1379,11 @@ pub fn build_book(
                 .and_then(|s| s.to_str())
                 .unwrap_or(&f.file_name);
             let stem = clean_stem_junk(raw_stem);
-            let track_tag_title = clean_tag_val(f.title.clone()).filter(|tt| {
-                !tt.eq_ignore_ascii_case(&title)
-                    && !TRACK_PREFIX_RE.is_match(tt)
-            });
+            let track_tag_title = if all_same_title_tag {
+                None
+            } else {
+                clean_tag_val(f.title.clone()).filter(|tt| is_valid_chapter_tag(tt, &title, &stem))
+            };
             let chap_label = track_tag_title.unwrap_or(stem);
             let title = if !sub.is_empty() && sub != "." {
                 format!("{} / {}", sub, chap_label)
@@ -1506,12 +1558,16 @@ pub fn is_multi_track_book_folder(probed: &[ProbedFile], has_subdirs: bool) -> b
 // ---------------------------------------------------------------------------
 // Main Scan Library Function
 // ---------------------------------------------------------------------------
+const LIBRARY_CACHE_VERSION: u32 = 2;
+
 pub fn scan_library_dir(root_dir: &Path, existing: Option<&LibraryCache>) -> LibraryCache {
     let mut cached_books: HashMap<String, BookEntry> = HashMap::new();
     let mut cached_files: HashMap<String, CachedFileMeta> = HashMap::new();
     if let Some(cache) = existing {
-        for book in &cache.books {
-            cached_books.insert(book.dir_path.clone(), book.clone());
+        if cache.version == LIBRARY_CACHE_VERSION {
+            for book in &cache.books {
+                cached_books.insert(book.dir_path.clone(), book.clone());
+            }
         }
         for file in &cache.files {
             cached_files.insert(file.path.clone(), file.clone());
@@ -1856,7 +1912,7 @@ pub fn scan_library_dir(root_dir: &Path, existing: Option<&LibraryCache>) -> Lib
     let out_files: Vec<CachedFileMeta> = meta_map.values().map(CachedFileMeta::from).collect();
 
     LibraryCache {
-        version: 1,
+        version: LIBRARY_CACHE_VERSION,
         books,
         files: out_files,
     }

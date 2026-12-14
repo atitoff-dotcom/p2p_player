@@ -325,3 +325,59 @@ fn test_scanner_heuristics_and_grouping() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_russian_chapter_tags_and_filename_fallback() {
+    let tmp = std::env::temp_dir().join("audiobook_rust_test_chap_tags");
+    if tmp.exists() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Book with Russian chapter tags starting with "Глава ..." and ASCII filenames
+    let b1 = tmp.join("Тест Автор - Книга с тегами");
+    write_test_mp3(
+        &b1.join("01_glava_01.mp3"),
+        &[("TALB", "Книга с тегами"), ("TPE1", "Тест Автор"), ("TIT2", "Глава 1. Прибытие")],
+        400,
+        true,
+        false,
+    );
+    write_test_mp3(
+        &b1.join("02_glava_02.mp3"),
+        &[("TALB", "Книга с тегами"), ("TPE1", "Тест Автор"), ("TIT2", "Глава 2. Отъезд")],
+        400,
+        true,
+        false,
+    );
+
+    // Book with junk tags ("Track 01") and descriptive Russian filenames -> must fall back to filenames
+    let b2 = tmp.join("Тест Автор - Книга без тегов");
+    write_test_mp3(
+        &b2.join("01 - Пролог.mp3"),
+        &[("TALB", "Книга без тегов"), ("TPE1", "Тест Автор"), ("TIT2", "Track 01")],
+        400,
+        false,
+        false,
+    );
+    write_test_mp3(
+        &b2.join("02 - Эпилог.mp3"),
+        &[("TALB", "Книга без тегов"), ("TPE1", "Тест Автор"), ("TIT2", "Track 02")],
+        400,
+        false,
+        false,
+    );
+
+    let cache = scan_library_dir(&tmp, None);
+    let tagged = cache.books.iter().find(|b| b.title == "Книга с тегами").expect("tagged book missing");
+    assert_eq!(tagged.chapters.len(), 2);
+    assert_eq!(tagged.chapters[0].title, "Глава 1. Прибытие");
+    assert_eq!(tagged.chapters[1].title, "Глава 2. Отъезд");
+
+    let fallback = cache.books.iter().find(|b| b.title == "Книга без тегов").expect("fallback book missing");
+    assert_eq!(fallback.chapters.len(), 2);
+    assert_eq!(fallback.chapters[0].title, "01 - Пролог");
+    assert_eq!(fallback.chapters[1].title, "02 - Эпилог");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

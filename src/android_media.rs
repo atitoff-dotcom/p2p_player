@@ -40,6 +40,7 @@ pub extern "system" fn Java_com_audiobook_p2pplayer_PlaybackService_nativeOnActi
         4 => Some(AudioCmd::SkipDeltaMs(-15_000)),
         5 => Some(AudioCmd::SkipDeltaMs(15_000)),
         6 if arg >= 0 => Some(AudioCmd::SeekMs(arg as u64)),
+        8 => Some(AudioCmd::ResetSleepTimer),
         _ => None,
     };
     if let Some(c) = cmd {
@@ -172,6 +173,18 @@ mod imp {
             Ok(())
         });
     }
+
+    pub fn set_sleep_timer_active(active: bool) {
+        with_service_class(|env, ctx, cls| {
+            env.call_static_method(
+                cls,
+                "setSleepTimerActive",
+                "(Landroid/content/Context;Z)V",
+                &[JValue::Object(ctx), JValue::Bool(if active { 1 } else { 0 })],
+            )?;
+            Ok(())
+        });
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -182,6 +195,7 @@ mod imp {
     pub fn set_multicast_lock(_acquire: bool) {}
     pub fn is_external_power() -> bool { true }
     pub fn sync_playback_state(_is_playing: bool, _pos_ms: u64, _speed: f32) {}
+    pub fn set_sleep_timer_active(_active: bool) {}
 }
 
-pub use imp::{is_external_power, set_multicast_lock, set_p2p_active, sync_metadata, sync_playback_state};
+pub use imp::{is_external_power, set_multicast_lock, set_p2p_active, set_sleep_timer_active, sync_metadata, sync_playback_state};
