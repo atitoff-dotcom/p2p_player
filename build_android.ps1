@@ -49,11 +49,13 @@ if (-not $KeystorePass) {
     throw "KEYSTORE_PASSWORD environment variable is required to sign the APK."
 }
 $KeyPass = if ($env:KEY_PASSWORD) { $env:KEY_PASSWORD } else { $KeystorePass }
-
 $env:JAVA_HOME = $JavaHome
 $env:ANDROID_HOME = $SdkRoot
 $env:ANDROID_NDK_HOME = $NdkPath
 $env:ANDROID_NDK_ROOT = $NdkPath
+$env:CARGO_APK_RELEASE_KEYSTORE = (Resolve-Path $KeystorePath).Path
+$env:CARGO_APK_RELEASE_KEYSTORE_PASSWORD = $KeystorePass
+$env:PATH = "$JavaHome\bin;$BuildTools;$SdkRoot\platform-tools;$env:PATH"
 $env:PATH = "$JavaHome\bin;$BuildTools;$SdkRoot\platform-tools;$env:PATH"
 
 $ExtraLibDir = "target\cargo-apk-temp-extra-link-libraries"

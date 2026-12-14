@@ -52,6 +52,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build & sign Android APK
+      - name: Build & sign Android APK
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -63,6 +64,24 @@ jobs:
           BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
           ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
           SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD not set; signing with ephemeral debug keystore."
+            KS_PASS="android"
+            KEY_PASS="android"
+            keytool -genkeypair -v -keystore /tmp/release.keystore -alias debug \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=AudioBookP2P,O=CI,C=US"
+          fi
+          trap 'rm -f /tmp/release.keystore' EXIT
+
+          export CARGO_APK_RELEASE_KEYSTORE="/tmp/release.keystore"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$KS_PASS"
 
           mkdir -p target/cargo-apk-temp-extra-link-libraries
           cp "$SYSROOT/usr/lib/aarch64-linux-android/26/libaaudio.so" \
@@ -117,20 +136,6 @@ jobs:
           ALIGNED="$APK_OUT/AudioBookP2P-aligned.apk"
           "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$ALIGNED"
 
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
-            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
-            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
-          else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD not set; signing with ephemeral debug keystore."
-            KS_PASS="android"
-            KEY_PASS="android"
-            keytool -genkeypair -v -keystore /tmp/release.keystore -alias debug \
-              -keyalg RSA -keysize 2048 -validity 365 \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=AudioBookP2P,O=CI,C=US"
-          fi
-
           FINAL_APK="AudioBookP2P-android-arm64.apk"
           "$BUILD_TOOLS/apksigner" sign \
             --ks /tmp/release.keystore \
@@ -141,10 +146,7 @@ jobs:
             --v3-signing-enabled true \
             --out "$FINAL_APK" \
             "$ALIGNED"
-          rm -f /tmp/release.keystore
           ls -lh "$FINAL_APK"
-
-      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: AudioBookP2P-android-arm64.apk
