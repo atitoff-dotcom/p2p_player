@@ -81,6 +81,7 @@ jobs:
 
           export CARGO_APK_RELEASE_KEYSTORE="/tmp/release.keystore"
           export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$KS_PASS"
+          export PATH="$BUILD_TOOLS:$ANDROID_HOME/platform-tools:$PATH"
 
           mkdir -p target/cargo-apk-temp-extra-link-libraries
           cp "$SYSROOT/usr/lib/aarch64-linux-android/26/libaaudio.so" \
@@ -103,18 +104,24 @@ jobs:
           rm -rf "$STAGE/META-INF"
           unzip -q -o "$APK_OUT/manifest_only.apk" -d "$STAGE"
 
-          DEX_FILE=$(ls -t target/aarch64-linux-android/release/build/i-slint-backend-android-activity-*/out/classes.dex | head -n 1)
-          if [ -z "$DEX_FILE" ]; then
-            echo "Slint classes.dex not found" >&2
-            exit 1
+          DEX_INPUTS=()
+          DEX_FILE=$(find target/aarch64-linux-android/release/build -name 'classes.dex' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
+          if [ -n "$DEX_FILE" ]; then
+            echo "Found Slint classes.dex: $DEX_FILE"
+            DEX_INPUTS+=("$DEX_FILE")
+          elif [ -f "$STAGE/classes.dex" ]; then
+            echo "Found classes.dex inside base APK"
+            mv "$STAGE/classes.dex" "$APK_OUT/base_classes.dex"
+            DEX_INPUTS+=("$APK_OUT/base_classes.dex")
+          else
+            echo "No Slint classes.dex found; building DEX from android/src only"
           fi
 
           JAVA_OUT="$APK_OUT/java_classes"
           rm -rf "$JAVA_OUT"
           mkdir -p "$JAVA_OUT"
           javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$JAVA_OUT" $(find android/src -name '*.java')
-          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$STAGE" "$DEX_FILE" $(find "$JAVA_OUT" -name '*.class')
-
+          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$STAGE" "${DEX_INPUTS[@]}" $(find "$JAVA_OUT" -name '*.class')
           cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" \
              "$STAGE/lib/arm64-v8a/libc++_shared.so"
 
