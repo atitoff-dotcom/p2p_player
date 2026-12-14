@@ -52,7 +52,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build & sign Android APK
-      - name: Build & sign Android APK
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -147,6 +146,8 @@ jobs:
             --out "$FINAL_APK" \
             "$ALIGNED"
           ls -lh "$FINAL_APK"
+
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: AudioBookP2P-android-arm64.apk
