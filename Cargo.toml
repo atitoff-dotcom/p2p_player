@@ -84,8 +84,10 @@ opt-level = 3
 [package.metadata.android]
 package = "com.audiobook.p2pplayer"
 apk_name = "AudioBookP2P"
+compile_sdk_version = 34
 target_sdk_version = 34
 min_sdk_version = 26
+build_targets = ["aarch64-linux-android"]
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.FOREGROUND_SERVICE"
