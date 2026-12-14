@@ -1,0 +1,36 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Android builds & signing secrets
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+local.properties
+
+# App runtime data & local catalogs
+config.bin
+library.bin
+playback.bin
+*.bin.tmp
+catalog_store/
+*.abidx
+*.abidx.zst
+*.log
+*.tmp
+
+# Media & design source files
+*.mp3
+*.opus
+*.m4b
+*.cdr
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
