@@ -547,9 +547,88 @@ impl LazyCatalogModel {
         self.catalog.borrow().as_ref()?.get_book(idx)
     }
 
+    fn find_book_by_prefix3(&self, prefix: [u8; 3], folder_base: &str) -> Option<crate::catalog::CatalogBookView> {
+        let cat_guard = self.catalog.borrow();
+        let cat = cat_guard.as_ref()?;
+        let norm_folder = normalize_search_text(folder_base);
+        let mut fallback: Option<crate::catalog::CatalogBookView> = None;
+        for (h, &idx) in self.hash_to_index.borrow().iter() {
+            if h[0..3] == prefix {
+                if let Some(view) = cat.get_book(idx) {
+                    if !norm_folder.is_empty() && normalize_search_text(&view.title) == norm_folder {
+                        return Some(view);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(view);
+                    }
+                }
+            }
+        }
+        fallback
+    }
+
     fn tick_refresh(&self) {
         self.notify.reset();
     }
+}
+
+fn extract_p2p_folder_prefix(dir_path: &str) -> Option<([u8; 3], String)> {
+    let norm = dir_path.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+    let p2p_pos = parts.iter().position(|p| p.eq_ignore_ascii_case("P2P_Downloads"))?;
+    let folder_name = *parts.get(p2p_pos + 1)?;
+    if let Some(hex_part) = folder_name.strip_prefix("book_") {
+        if hex_part.len() == 6 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+            let bytes = hex::decode(hex_part).ok()?;
+            let mut p = [0u8; 3];
+            p.copy_from_slice(&bytes[..3]);
+            return Some((p, String::new()));
+        }
+    }
+    let open = folder_name.rfind('[')?;
+    let close = folder_name.rfind(']')?;
+    if close > open + 1 && close + 1 == folder_name.len() {
+        let hex_part = &folder_name[open + 1..close];
+        if hex_part.len() == 6 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+            let bytes = hex::decode(hex_part).ok()?;
+            let mut p = [0u8; 3];
+            p.copy_from_slice(&bytes[..3]);
+            let base = folder_name[..open].trim().to_string();
+            return Some((p, base));
+        }
+    }
+    None
+}
+
+fn enrich_books_from_catalog(books: &mut [BookEntry], cm: &LazyCatalogModel) -> bool {
+    let mut changed = false;
+    for b in books.iter_mut() {
+        let matched = b.infohash
+            .and_then(|ih| cm.get_book_by_hash(&ih))
+            .or_else(|| {
+                extract_p2p_folder_prefix(&b.dir_path)
+                    .and_then(|(pref, base)| cm.find_book_by_prefix3(pref, &base))
+            });
+        if let Some(cbook) = matched {
+            if b.infohash != Some(cbook.info_hash) {
+                b.infohash = Some(cbook.info_hash);
+                changed = true;
+            }
+            if !cbook.author.trim().is_empty() && b.author != cbook.author {
+                b.author = cbook.author;
+                changed = true;
+            }
+            if !cbook.title.trim().is_empty() && b.title != cbook.title {
+                b.title = cbook.title;
+                changed = true;
+            }
+            if !cbook.reader.trim().is_empty() && b.narrator != cbook.reader {
+                b.narrator = cbook.reader;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 impl Model for LazyCatalogModel {
@@ -901,6 +980,19 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         ui.set_catalog_status_text(SharedString::from("Каталог catalog.abidx.zst не найден"));
     }
     let cm = Rc::new(LazyCatalogModel::new(init_cat, p2p.clone()));
+    {
+        let mut b_vec = bm.books.borrow().clone();
+        if enrich_books_from_catalog(&mut b_vec, &cm) {
+            let dir_now = active_dir.borrow().clone();
+            let mut cache = load_library(&lib_p).unwrap_or_default();
+            cache.books = b_vec.clone();
+            let _ = save_library(&lib_p, &cache);
+            let (cn, cl, cf) = bm.reload(b_vec, &dir_now);
+            ui.set_count_new(cn);
+            ui.set_count_listening(cl);
+            ui.set_count_finished(cf);
+        }
+    }
     ui.set_catalog_books(ModelRc::from(cm.clone()));
     let dm = Rc::new(LazyDownloadsModel::new(p2p.clone(), cm.clone()));
     ui.set_downloads_count(dm.refresh());
@@ -1429,7 +1521,8 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             let Some(cbook) = cm_c.get_book(idx) else { return; };
             let ch = ad.borrow().clone();
             let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
+            let mut sc = scan_library_dir(&ch, existing.as_ref());
+            enrich_books_from_catalog(&mut sc.books, &cm_c);
             let _ = save_library(&lp, &sc);
             let (cn, cl, cf) = bm_c.reload(sc.books, &ch);
             if let Some(u) = uw.upgrade() {
@@ -1471,7 +1564,8 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 .unwrap_or_default();
             let ch = ad.borrow().clone();
             let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
+            let mut sc = scan_library_dir(&ch, existing.as_ref());
+            enrich_books_from_catalog(&mut sc.books, &cm_c);
             let _ = save_library(&lp, &sc);
             let (cn, cl, cf) = bm_c.reload(sc.books, &ch);
             if let Some(u) = uw.upgrade() {
@@ -1535,8 +1629,18 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Some(u) = uw.upgrade() else { return; };
-        while let Ok((ch, sc, restore)) = scan_rx.try_recv() {
+        while let Ok((ch, mut sc, restore)) = scan_rx.try_recv() {
             if *ad_t.borrow() != ch { continue; }
+            if enrich_books_from_catalog(&mut sc.books, &cm_t) {
+                let _ = save_library(&lp_t, &sc);
+            }
+            if let Some(cur_b) = a.borrow_mut().as_mut() {
+                if let Some(updated) = sc.books.iter().find(|b| b.dir_path == cur_b.dir_path) {
+                    *cur_b = updated.clone();
+                    u.set_current_book_title(SharedString::from(&cur_b.title));
+                    u.set_current_book_author(SharedString::from(&cur_b.author));
+                }
+            }
             let (cn, cl, cf) = bm_t.reload(sc.books, &ch);
             let denied = std::fs::read_dir(&ch).is_err();
             u.set_count_new(cn);

@@ -147,6 +147,9 @@ pub fn extract_brackets_meta(name: &str) -> (String, Option<String>, Option<Stri
         let inside = caps.get(1).unwrap().as_str();
         let m = caps.get(0).unwrap();
         let clean = name[..m.start()].trim().to_string();
+        if inside.len() == 6 && inside.chars().all(|c| c.is_ascii_hexdigit()) {
+            return (clean, None, None);
+        }
         let mut narrator = None;
         let mut year = None;
         for p in inside.split(',') {

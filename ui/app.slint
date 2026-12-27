@@ -782,101 +782,48 @@ export component AppWindow inherits Window {
         // --- Вкладка 1: Плеер ---
         if !root.show-hand-picker && !root.show-folder-picker && root.active-tab == 1 : player-root := Rectangle {
             vertical-stretch: 1;
-            clip: true;
             background: transparent;
-            border-radius: 12px;
-
-            if root.current-book-has-cover : Image {
-                width: 100%;
-                height: 100%;
-                source: root.current-book-cover;
-                image-fit: cover;
-                opacity: 0.34;
-            }
-            if root.current-book-has-cover : Rectangle {
-                width: 100%;
-                height: 100%;
-                background: @linear-gradient(180deg, #10121699 0%, #101216cc 45%, #101216f0 100%);
-            }
 
             VerticalLayout {
-                padding-left: 4px;
-                padding-right: 4px;
-                padding-top: 4px;
+                padding-top: 2px;
                 padding-bottom: 4px;
-                spacing: 8px;
+                spacing: 6px;
 
                 VerticalLayout {
                     padding-left: 6px;
                     padding-right: 6px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
                     spacing: 4px;
-                    Text {
-                        text: root.current-book-title;
-                        color: #ffffff;
-                        font-size: 22px;
-                        font-weight: 700;
-                        wrap: word-wrap;
-                    }
-                    if root.current-book-author != "" : Text {
-                        text: root.current-book-author;
-                        color: #d0dae4;
-                        font-size: 16px;
-                        wrap: word-wrap;
-                    }
+                    Text { text: root.current-book-title; color: #ffffff; font-size: 22px; font-weight: 700; wrap: word-wrap; }
+                    if root.current-book-author != "" : Text { text: root.current-book-author; color: #d0dae4; font-size: 16px; wrap: word-wrap; }
                 }
 
                 VerticalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-                    spacing: 2px;
-
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 0px;
                     HorizontalLayout {
                         spacing: 8px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "Вся книга · " + root.book-stats-text;
-                            color: #90caf9;
-                            font-size: 14px;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                        Text {
-                            horizontal-stretch: 0;
-                            text: root.elapsed-text + " / " + root.total-text;
-                            color: #90caf9;
-                            font-size: 14px;
-                            font-weight: 600;
-                            horizontal-alignment: right;
-                        }
+                        Text { horizontal-stretch: 1; text: "Вся книга · " + root.book-stats-text; color: #90caf9; font-size: 14px; font-weight: 600; overflow: elide; }
+                        Text { horizontal-stretch: 0; text: root.elapsed-text + " / " + root.total-text; color: #90caf9; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
                     }
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         Rectangle {
                             height: 44px;
                             background: transparent;
-                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
-                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.progress, 0.0, 1.0); }
-                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 11px, 0px, parent.width - 22px); y: 11px; width: 22px; height: 22px; border-radius: 11px; background: #90caf9; }
+                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
+                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 9px; width: 26px; height: 26px; border-radius: 13px; background: #ffffff; }
                             book-seek := TouchArea {
                                 mouse-cursor: pointer;
                                 moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
                                 pointer-event(ev) => {
-                                    if (ev.kind == PointerEventKind.down) {
-                                        root.is-seeking = true;
-                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.preview-seek-ratio(root.progress);
-                                    } else if (ev.kind == PointerEventKind.up) {
-                                        root.is-seeking = false;
-                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.seek-ratio(root.progress);
-                                    } else if (ev.kind == PointerEventKind.cancel) {
-                                        root.is-seeking = false;
-                                    }
+                                    if (ev.kind == PointerEventKind.down) { root.is-seeking = true; root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); }
+                                    else if (ev.kind == PointerEventKind.up) { root.is-seeking = false; root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.seek-ratio(root.progress); }
+                                    else if (ev.kind == PointerEventKind.cancel) { root.is-seeking = false; }
                                 }
                             }
                         }
@@ -886,51 +833,55 @@ export component AppWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     background: transparent;
-                    property <length> art-sz: max(0px, min(self.width, self.height));
-
-                    if root.current-book-has-cover && self.art-sz > 40px : Rectangle {
-                        width: parent.art-sz;
-                        height: parent.art-sz;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 14px;
+                    Rectangle {
+                        x: -12px;
+                        width: parent.width + 24px;
+                        height: parent.height;
                         clip: true;
-                        border-width: 1px;
-                        border-color: #ffffff26;
-                        Image {
-                            width: 100%;
-                            height: 100%;
-                            source: root.current-book-cover;
-                            image-fit: cover;
+                        background: #1b2029;
+                        if root.current-book-has-cover && parent.height > 20px : Image { width: 100%; height: 100%; source: root.current-book-cover; image-fit: cover; opacity: 0.25; }
+                        if root.current-book-has-cover && parent.height > 20px : Rectangle { width: 100%; height: 100%; background: #10121688; }
+                        if root.current-book-has-cover && parent.height > 20px : Image { width: 100%; height: 100%; source: root.current-book-cover; image-fit: contain; }
+                        if !root.current-book-has-cover && parent.height > 40px : SvgIcon { width: min(72px, parent.height * 0.45); height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; svg-data: Icons.book; icon-color: #ffffff26; }
+                    }
+                }
+
+                VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 0px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Rectangle {
+                            height: 44px;
+                            background: transparent;
+                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
+                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 9px; width: 26px; height: 26px; border-radius: 13px; background: #90caf9; }
+                            ch-seek := TouchArea {
+                                mouse-cursor: pointer;
+                                moved => { if (self.pressed) { root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); } }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) { root.is-seeking = true; root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); }
+                                    else if (ev.kind == PointerEventKind.up) { root.is-seeking = false; root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.seek-chapter-ratio(root.chapter-progress); }
+                                    else if (ev.kind == PointerEventKind.cancel) { root.is-seeking = false; }
+                                }
+                            }
                         }
                     }
-                    if !root.current-book-has-cover && self.art-sz > 40px : SvgIcon {
-                        width: min(72px, parent.art-sz * 0.5);
-                        height: self.width;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        svg-data: Icons.book;
-                        icon-color: #ffffff20;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { horizontal-stretch: 1; text: "Глава"; color: #e0e6ed; font-size: 14px; font-weight: 600; overflow: elide; }
+                        Text { horizontal-stretch: 0; text: root.chapter-elapsed-text + " / " + root.chapter-total-text; color: #e0e6ed; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
                     }
                 }
 
                 chapter-row := HorizontalLayout {
                     spacing: 6px;
-                    ActionBtn {
-                        width: 54px;
-                        btn-height: 54px;
-                        icon-svg: Icons.prev-chapter;
-                        icon-sz: 22px;
-                        clicked => {
-                            root.show-chapters-dropdown = false;
-                            root.prev-chapter();
-                        }
-                    }
+                    ActionBtn { width: 54px; btn-height: 54px; icon-svg: Icons.prev-chapter; icon-sz: 22px; clicked => { root.show-chapters-dropdown = false; root.prev-chapter(); } }
                     chapter-trigger := Rectangle {
-                        horizontal-stretch: 1;
-                        height: 54px;
-                        border-radius: 11px;
-                        border-width: 1px;
+                        horizontal-stretch: 1; height: 54px; border-radius: 11px; border-width: 1px;
                         border-color: root.show-chapters-dropdown ? #90caf9 : #2b323e;
                         background: root.show-chapters-dropdown ? #1f2e40 : (ch-trig-ta.pressed ? #2c3340 : (ch-trig-ta.has-hover ? #232934 : #1b2028e0));
                         ch-trig-ta := TouchArea {
@@ -939,95 +890,19 @@ export component AppWindow inherits Window {
                                 if (root.chapters.length > 0) {
                                     root.show-chapters-dropdown = !root.show-chapters-dropdown;
                                     if (root.show-chapters-dropdown) {
-                                        chapters-list.content-y = -clamp(
-                                            root.active-chapter-index * 56px - (player-root.height - 84px - 56px) / 2,
-                                            0px,
-                                            max(0px, root.chapters.length * 56px - (player-root.height - 84px))
-                                        );
+                                        chapters-list.content-y = -clamp(root.active-chapter-index * 56px - (player-root.height - 84px - 56px) / 2, 0px, max(0px, root.chapters.length * 56px - (player-root.height - 84px)));
                                     }
                                 }
                             }
                         }
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 10px;
-                            spacing: 6px;
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.current-chapter-title != "" ? root.current-chapter-title : "Главы";
-                                color: #90caf9;
-                                font-size: 16px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                                overflow: elide;
-                            }
-                            if root.chapters.length > 0 : VerticalLayout {
-                                alignment: center;
-                                SvgIcon {
-                                    width: 20px;
-                                    height: 20px;
-                                    svg-data: Icons.unfold;
-                                    icon-color: #90caf9;
-                                }
-                            }
+                            padding-left: 12px; padding-right: 10px; spacing: 6px;
+                            Text { horizontal-stretch: 1; text: root.current-chapter-title != "" ? root.current-chapter-title : "Главы"; color: #90caf9; font-size: 16px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; overflow: elide; }
+                            if root.chapters.length > 0 : VerticalLayout { alignment: center; SvgIcon { width: 20px; height: 20px; svg-data: Icons.unfold; icon-color: #90caf9; } }
                         }
                     }
-                    ActionBtn {
-                        width: 54px;
-                        btn-height: 54px;
-                        icon-svg: Icons.next-chapter;
-                        icon-sz: 22px;
-                        clicked => {
-                            root.show-chapters-dropdown = false;
-                            root.next-chapter();
-                        }
-                    }
+                    ActionBtn { width: 54px; btn-height: 54px; icon-svg: Icons.next-chapter; icon-sz: 22px; clicked => { root.show-chapters-dropdown = false; root.next-chapter(); } }
                 }
-
-                Divider {}
-                VerticalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-                    spacing: 2px;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { horizontal-stretch: 1; text: "Глава"; color: #e0e6ed; font-size: 14px; font-weight: 600; overflow: elide; }
-                        Text { horizontal-stretch: 0; text: root.chapter-elapsed-text + " / " + root.chapter-total-text; color: #e0e6ed; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        Rectangle {
-                            height: 46px;
-                            background: transparent;
-                            Rectangle { y: 19px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
-                            Rectangle { x: 0px; y: 19px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
-                            Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 10px; width: 26px; height: 26px; border-radius: 13px; background: #ffffff; }
-                            ch-seek := TouchArea {
-                                mouse-cursor: pointer;
-                                moved => { if (self.pressed) { root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); } }
-                                pointer-event(ev) => {
-                                    if (ev.kind == PointerEventKind.down) {
-                                        root.is-seeking = true;
-                                        root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.preview-chapter-ratio(root.chapter-progress);
-                                    } else if (ev.kind == PointerEventKind.up) {
-                                        root.is-seeking = false;
-                                        root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.seek-chapter-ratio(root.chapter-progress);
-                                    } else if (ev.kind == PointerEventKind.cancel) {
-                                        root.is-seeking = false;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 HorizontalLayout {
                     spacing: 6px;
                     ActionBtn { horizontal-stretch: 1; btn-height: 60px; font-sz: 17px; label: "-1м"; clicked => { root.skip-delta(-60000); } }
