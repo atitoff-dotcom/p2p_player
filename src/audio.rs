@@ -218,9 +218,11 @@ fn decoder_loop(
                 *progress_cache = load_library_progress(books_dir);
             }
             AudioCmd::LoadBook { book, track_idx: idx, pos_ms, auto_play } => {
+                is_playing.store(false, Ordering::SeqCst);
                 clear_rb.store(true, Ordering::SeqCst);
                 loudnorm.reset();
                 wsola.reset();
+                *open_track = None;
                 *track_idx = idx.min(book.tracks.len().saturating_sub(1));
                 *track_offset_ms = book.tracks.iter().take(*track_idx).map(|t| t.duration_ms).sum();
                 let cover = crate::opus_meta::extract_book_cover_bytes(&book);
@@ -230,6 +232,7 @@ fn decoder_loop(
                 reported = pos_ms;
                 pos_atomic.store(reported, Ordering::SeqCst);
                 seek_in_book(open_track, cur_book, track_idx, track_offset_ms, pos_ms);
+                clear_rb.store(true, Ordering::SeqCst);
                 is_playing.store(auto_play, Ordering::SeqCst);
                 if auto_play {
                     persist_state(books_dir, progress_cache, cur_book, *track_idx, reported, *speed, false);

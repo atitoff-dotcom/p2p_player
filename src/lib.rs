@@ -959,9 +959,14 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     }
     ui.set_books(ModelRc::from(bm.clone()));
 
-    let p2p_downloads = active_dir.borrow().join("P2P_Downloads");
-    let p2p_state_dir = data_dir.join("p2p_state");
-    let p2p = Arc::new(P2pManager::start(p2p_downloads, p2p_state_dir));
+    static GLOBAL_P2P: std::sync::OnceLock<Arc<P2pManager>> = std::sync::OnceLock::new();
+    let p2p = GLOBAL_P2P
+        .get_or_init(|| {
+            let p2p_downloads = active_dir.borrow().join("P2P_Downloads");
+            let p2p_state_dir = data_dir.join("p2p_state");
+            Arc::new(P2pManager::start(p2p_downloads, p2p_state_dir))
+        })
+        .clone();
 
     let init_cat_source = find_default_catalog_file(&[active_dir.borrow().clone(), data_dir.clone()]);
     let expected_pk = default_publisher_pubkey();
@@ -998,7 +1003,10 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     ui.set_downloads_count(dm.refresh());
     ui.set_download_books(ModelRc::from(dm.clone()));
 
-    let eng = Rc::new(AudioEngine::new(active_dir.borrow().clone()));
+    static GLOBAL_ENG: std::sync::OnceLock<Arc<AudioEngine>> = std::sync::OnceLock::new();
+    let eng = GLOBAL_ENG
+        .get_or_init(|| Arc::new(AudioEngine::new(active_dir.borrow().clone())))
+        .clone();
     let ab: Rc<RefCell<Option<BookEntry>>> = Rc::new(RefCell::new(None));
     let lci = Rc::new(RefCell::new(usize::MAX));
     let (scan_tx, scan_rx) = std::sync::mpsc::channel::<(PathBuf, crate::storage::LibraryCache, bool)>();
@@ -1013,23 +1021,48 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
 
     {
         let dir_now = active_dir.borrow().clone();
-        let prog = load_library_progress(&dir_now);
-        if let Some(last_key) = prog.last_book.as_deref() {
-            let found = bm.books.borrow().iter().find(|b| book_rel_key(&dir_now, b) == last_key).cloned();
-            if let Some(b) = found {
-                let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|e| resolve_book_resume(&b, e)).unwrap_or((0, 0, 1.0));
+        let (active_book_id, active_pos_ms, active_speed, already_playing) = {
+            let snap = eng.state.lock().unwrap();
+            (
+                snap.book_id,
+                eng.position_ms.load(std::sync::atomic::Ordering::Relaxed),
+                snap.speed,
+                eng.is_playing.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        };
+        if active_book_id != 0 {
+            if let Some(b) = bm.books.borrow().iter().find(|b| b.id == active_book_id).cloned() {
                 ui.set_current_book_title(SharedString::from(&b.title));
                 ui.set_current_book_author(SharedString::from(&b.author));
                 set_player_book_cover(&ui, Some(&b));
-                ui.set_playback_speed(spd);
-                sync_progress_ui(&ui, &b, pos_ms);
-                let (idx, _, _) = chapter_bounds(&b, pos_ms);
+                ui.set_playback_speed(active_speed);
+                ui.set_is_playing(already_playing);
+                sync_progress_ui(&ui, &b, active_pos_ms);
+                let (idx, _, _) = chapter_bounds(&b, active_pos_ms);
                 if let Some(ch) = b.chapters.get(idx) { ui.set_current_chapter_title(SharedString::from(&ch.title)); }
-                ui.set_chapters(to_ui_chapters(&b, pos_ms, spd));
+                ui.set_chapters(to_ui_chapters(&b, active_pos_ms, active_speed));
                 ui.set_active_tab(1);
-                *ab.borrow_mut() = Some(b.clone());
-                eng.send(AudioCmd::SetSpeed(spd));
-                eng.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
+                *ab.borrow_mut() = Some(b);
+            }
+        } else {
+            let prog = load_library_progress(&dir_now);
+            if let Some(last_key) = prog.last_book.as_deref() {
+                let found = bm.books.borrow().iter().find(|b| book_rel_key(&dir_now, b) == last_key).cloned();
+                if let Some(b) = found {
+                    let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|e| resolve_book_resume(&b, e)).unwrap_or((0, 0, 1.0));
+                    ui.set_current_book_title(SharedString::from(&b.title));
+                    ui.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&ui, Some(&b));
+                    ui.set_playback_speed(spd);
+                    sync_progress_ui(&ui, &b, pos_ms);
+                    let (idx, _, _) = chapter_bounds(&b, pos_ms);
+                    if let Some(ch) = b.chapters.get(idx) { ui.set_current_chapter_title(SharedString::from(&ch.title)); }
+                    ui.set_chapters(to_ui_chapters(&b, pos_ms, spd));
+                    ui.set_active_tab(1);
+                    *ab.borrow_mut() = Some(b.clone());
+                    eng.send(AudioCmd::SetSpeed(spd));
+                    eng.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
+                }
             }
         }
     }
