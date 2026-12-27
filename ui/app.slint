@@ -419,6 +419,19 @@ export component AppWindow inherits Window {
         height: 0px;
     }
 
+    if !root.show-hand-picker && !root.show-folder-picker && root.active-tab == 1 && root.current-book-has-cover : Image {
+        width: 100%;
+        height: 100%;
+        source: root.current-book-cover;
+        image-fit: cover;
+        opacity: 0.30;
+    }
+    if !root.show-hand-picker && !root.show-folder-picker && root.active-tab == 1 && root.current-book-has-cover : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(180deg, #10121699 0%, #101216cc 48%, #101216f0 100%);
+    }
+
     VerticalBox {
         padding-top: 34px;
         padding-bottom: 42px;
@@ -771,7 +784,7 @@ export component AppWindow inherits Window {
                     clicked => { root-focus.focus(); root.library-subtab = 1; root.library-subtab-changed(1); }
                 }
                 SubTab {
-                    horizontal-stretch: 1.1;
+                    horizontal-stretch: 1;
                     label: "Готово (" + root.count-finished + ")";
                     active: root.library-subtab == 2;
                     clicked => { root-focus.focus(); root.library-subtab = 2; root.library-subtab-changed(2); }
@@ -785,11 +798,14 @@ export component AppWindow inherits Window {
             background: transparent;
 
             VerticalLayout {
+                width: 100%;
+                height: 100%;
                 padding-top: 2px;
                 padding-bottom: 4px;
-                spacing: 6px;
+                spacing: 4px;
 
                 VerticalLayout {
+                    vertical-stretch: 0;
                     padding-left: 6px;
                     padding-right: 6px;
                     padding-top: 2px;
@@ -800,6 +816,7 @@ export component AppWindow inherits Window {
                 }
 
                 VerticalLayout {
+                    vertical-stretch: 0;
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: 0px;
@@ -812,11 +829,11 @@ export component AppWindow inherits Window {
                         padding-left: 8px;
                         padding-right: 8px;
                         Rectangle {
-                            height: 44px;
+                            height: 36px;
                             background: transparent;
-                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
-                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.progress, 0.0, 1.0); }
-                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 9px; width: 26px; height: 26px; border-radius: 13px; background: #ffffff; }
+                            Rectangle { y: 14px; height: 8px; border-radius: 4px; background: #333a45; width: parent.width; }
+                            Rectangle { x: 0px; y: 14px; height: 8px; border-radius: 4px; background: #ffffff; width: parent.width * clamp(root.progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 5px; width: 26px; height: 26px; border-radius: 13px; background: #ffffff; }
                             book-seek := TouchArea {
                                 mouse-cursor: pointer;
                                 moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
@@ -833,20 +850,18 @@ export component AppWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     background: transparent;
-                    Rectangle {
+                    if root.current-book-has-cover && self.height > 20px : Image {
                         x: -12px;
+                        y: 0px;
                         width: parent.width + 24px;
                         height: parent.height;
-                        clip: true;
-                        background: #1b2029;
-                        if root.current-book-has-cover && parent.height > 20px : Image { width: 100%; height: 100%; source: root.current-book-cover; image-fit: cover; opacity: 0.25; }
-                        if root.current-book-has-cover && parent.height > 20px : Rectangle { width: 100%; height: 100%; background: #10121688; }
-                        if root.current-book-has-cover && parent.height > 20px : Image { width: 100%; height: 100%; source: root.current-book-cover; image-fit: contain; }
-                        if !root.current-book-has-cover && parent.height > 40px : SvgIcon { width: min(72px, parent.height * 0.45); height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; svg-data: Icons.book; icon-color: #ffffff26; }
+                        source: root.current-book-cover;
+                        image-fit: contain;
                     }
                 }
 
                 VerticalLayout {
+                    vertical-stretch: 0;
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: 0px;
@@ -854,11 +869,11 @@ export component AppWindow inherits Window {
                         padding-left: 8px;
                         padding-right: 8px;
                         Rectangle {
-                            height: 44px;
+                            height: 36px;
                             background: transparent;
-                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
-                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
-                            Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 9px; width: 26px; height: 26px; border-radius: 13px; background: #90caf9; }
+                            Rectangle { y: 14px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
+                            Rectangle { x: 0px; y: 14px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.chapter-progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.chapter-progress, 0.0, 1.0) - 13px, 0px, parent.width - 26px); y: 5px; width: 26px; height: 26px; border-radius: 13px; background: #90caf9; }
                             ch-seek := TouchArea {
                                 mouse-cursor: pointer;
                                 moved => { if (self.pressed) { root.chapter-progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-chapter-ratio(root.chapter-progress); } }
@@ -878,6 +893,7 @@ export component AppWindow inherits Window {
                 }
 
                 chapter-row := HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 6px;
                     ActionBtn { width: 54px; btn-height: 54px; icon-svg: Icons.prev-chapter; icon-sz: 22px; clicked => { root.show-chapters-dropdown = false; root.prev-chapter(); } }
                     chapter-trigger := Rectangle {

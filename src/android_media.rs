@@ -185,6 +185,18 @@ mod imp {
             Ok(())
         });
     }
+
+    pub fn request_battery_optimization_exemption() {
+        with_service_class(|env, ctx, cls| {
+            env.call_static_method(
+                cls,
+                "requestBatteryOptimizationExemption",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(ctx)],
+            )?;
+            Ok(())
+        });
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -196,6 +208,10 @@ mod imp {
     pub fn is_external_power() -> bool { true }
     pub fn sync_playback_state(_is_playing: bool, _pos_ms: u64, _speed: f32) {}
     pub fn set_sleep_timer_active(_active: bool) {}
+    pub fn request_battery_optimization_exemption() {}
 }
 
-pub use imp::{is_external_power, set_multicast_lock, set_p2p_active, set_sleep_timer_active, sync_metadata, sync_playback_state};
+pub use imp::{
+    is_external_power, request_battery_optimization_exemption, set_multicast_lock, set_p2p_active,
+    set_sleep_timer_active, sync_metadata, sync_playback_state,
+};

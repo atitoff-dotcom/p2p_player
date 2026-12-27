@@ -356,12 +356,26 @@ impl P2pEngine {
         log.push(report.summary_line());
 
         let session = Self::start_session_for_network(&config, &report, &log).await?;
+        let seq_win = config.sequential_window;
+        let restored: Vec<TrackedTorrent> = session.with_torrents(|iter| {
+            iter.map(|(id, handle)| {
+                let hash = handle.info_hash().as_string().trim().to_uppercase();
+                let seq = SequentialPlan::from_handle(handle, seq_win);
+                TrackedTorrent {
+                    index: id + 1,
+                    hash,
+                    folder_name: String::new(),
+                    phase: TorrentPhase::Active { handle: Arc::clone(handle), sequential: seq },
+                }
+            })
+            .collect()
+        });
 
         Ok(Arc::new(Self {
             session: RwLock::new(session),
             config: RwLock::new(config),
             log,
-            torrents: Mutex::new(Vec::new()),
+            torrents: Mutex::new(restored),
             net_report: Mutex::new(report.clone()),
             last_local_ip: Mutex::new(report.local_ip),
             generation: Mutex::new(1),

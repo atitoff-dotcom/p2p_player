@@ -1704,6 +1704,8 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             p2p_t.set_external_power(on_ac);
             u.set_p2p_on_ac(on_ac);
             let (dl_cnt, seed_cnt, dl_bps, ul_bps) = p2p_t.active_summary();
+            let keep_p2p_fg = dl_cnt > 0 || (on_ac && p2p_t.is_engine_running());
+            crate::android_media::set_p2p_active(keep_p2p_fg);
             let dht = p2p_t.dht_stats();
             let dht_label = if dht.good_nodes > 0 {
                 format!("DHT: {}/{} узлов", dht.good_nodes, dht.total_nodes)

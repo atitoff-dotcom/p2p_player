@@ -31,8 +31,10 @@ public class PlaybackService extends Service {
     private static long firstShakeMs = 0L;
     private static int shakeHits = 0;
     private static WifiManager.MulticastLock mcastLock;
+    private static volatile boolean batteryOptPrompted = false;
     private MediaSession session;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     static { try { System.loadLibrary("audiobook_player"); } catch (Throwable ignored) {} }
 
     public static native void nativeOnAction(int action, long arg);
@@ -143,6 +145,25 @@ public class PlaybackService extends Service {
         }
     }
 
+    @SuppressWarnings("BatteryLife")
+    public static void requestBatteryOptimizationExemption(Context ctx) {
+        if (ctx == null) ctx = inst;
+        if (ctx == null || batteryOptPrompted) return;
+        batteryOptPrompted = true;
+        if (Build.VERSION.SDK_INT < 23) return;
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+            String pkg = appCtx.getPackageName();
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(pkg)) {
+                Intent intent = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                intent.setData(android.net.Uri.parse("package:" + pkg));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(intent);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void updateMetadata(Context ctx, String title, String artist, long durMs, byte[] cover) {
         cTitle = (title != null && !title.isEmpty()) ? title : "AudioBook P2P";
         cArtist = artist != null ? artist : "";
@@ -227,6 +248,13 @@ public class PlaybackService extends Service {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AudioBookP2P::Playback");
                 wakeLock.setReferenceCounted(false);
             }
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                @SuppressWarnings("deprecation")
+                int mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "AudioBookP2P::P2pWifi");
+                wifiLock.setReferenceCounted(false);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -242,6 +270,7 @@ public class PlaybackService extends Service {
     @Override public void onDestroy() {
         unregisterShake();
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) {}
         if (session != null) { session.setActive(false); session.release(); session = null; }
         if (inst == this) inst = null;
         super.onDestroy();
@@ -279,6 +308,10 @@ public class PlaybackService extends Service {
                 if (keepAlive && !wakeLock.isHeld()) wakeLock.acquire();
                 else if (!keepAlive && wakeLock.isHeld()) wakeLock.release();
             }
+            if (wifiLock != null) {
+                if (cP2pActive && !wifiLock.isHeld()) wifiLock.acquire();
+                else if (!cP2pActive && wifiLock.isHeld()) wifiLock.release();
+            }
         } catch (Throwable ignored) {}
         if (session == null) return;
         int st = cPlay ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
@@ -308,8 +341,12 @@ public class PlaybackService extends Service {
             .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1, 2, 3));
         if (cArt != null) nb.setLargeIcon(cArt);
         try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, nb.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            else startForeground(NOTIF_ID, nb.build());
+            if (Build.VERSION.SDK_INT >= 29) {
+                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | (cP2pActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC : 0);
+                startForeground(NOTIF_ID, nb.build(), fgsType);
+            } else {
+                startForeground(NOTIF_ID, nb.build());
+            }
         } catch (Throwable ignored) {}
     }
 

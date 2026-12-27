@@ -115,13 +115,17 @@ async fn run_p2p_session(
     };
     let Ok(engine) = P2pEngine::start(cfg, LogSink::new(256)).await else { return; };
 
-    let mut next_index: usize = 1;
+    let mut next_index: usize = 1000;
     let mut index_by_hash: HashMap<[u8; 20], usize> = HashMap::new();
     let mut paused_by_user: HashSet<[u8; 20]> = HashSet::new();
-    let mut power_paused = false;
+    let mut battery_allowed_hashes: HashSet<[u8; 20]> = HashSet::new();
     let mut pending = std::mem::take(initial_cmds);
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    if pwr_bg.load(Ordering::Relaxed) {
+        engine.resume_all().await;
+    }
 
     loop {
         for cmd in pending.drain(..) {
@@ -130,22 +134,36 @@ async fn run_p2p_session(
                     pwr_bg.store(external_power, Ordering::SeqCst);
                     if external_power {
                         bat_ok_bg.store(false, Ordering::SeqCst);
-                        if power_paused { power_paused = false; engine.resume_all().await; }
-                    } else if !bat_ok_bg.load(Ordering::Relaxed) && !power_paused {
-                        power_paused = true;
-                        engine.pause_all().await;
+                        battery_allowed_hashes.clear();
+                        engine.resume_all().await;
+                        for h in &paused_by_user {
+                            engine.pause_by_hash(&hex::encode_upper(h)).await;
+                        }
+                    } else {
+                        for snap in engine.snapshots() {
+                            let Some(h20) = parse_hash20(&snap.hash) else { continue; };
+                            let done = snap.total_bytes > 0 && snap.progress_bytes >= snap.total_bytes;
+                            if done || !battery_allowed_hashes.contains(&h20) {
+                                battery_allowed_hashes.remove(&h20);
+                                engine.pause_by_hash(&snap.hash).await;
+                            }
+                        }
                     }
                 }
                 P2pCommand::StartOrResume { info_hash, title, allow_on_battery } => {
-                    if allow_on_battery { bat_ok_bg.store(true, Ordering::SeqCst); }
-                    if !pwr_bg.load(Ordering::Relaxed) && !bat_ok_bg.load(Ordering::Relaxed) {
+                    if allow_on_battery {
+                        bat_ok_bg.store(true, Ordering::SeqCst);
+                        battery_allowed_hashes.insert(info_hash);
+                    }
+                    let on_ac = pwr_bg.load(Ordering::Relaxed);
+                    if !on_ac && !battery_allowed_hashes.contains(&info_hash) {
                         st_bg.write().unwrap().insert(
                             info_hash,
                             blank_status(info_hash, title, P2pItemState::Error("Подключите зарядное устройство".into())),
                         );
                         continue;
                     }
-                    if power_paused { power_paused = false; engine.resume_all().await; }
+                    crate::android_media::request_battery_optimization_exemption();
                     paused_by_user.remove(&info_hash);
                     let hash_hex = hex::encode_upper(info_hash);
                     let folder = sanitize_book_folder(&title, &info_hash);
@@ -156,6 +174,7 @@ async fn run_p2p_session(
                 }
                 P2pCommand::Pause { info_hash } => {
                     paused_by_user.insert(info_hash);
+                    battery_allowed_hashes.remove(&info_hash);
                     engine.pause_by_hash(&hex::encode_upper(info_hash)).await;
                     if let Some(st) = st_bg.write().unwrap().get_mut(&info_hash) {
                         st.state = P2pItemState::Paused;
@@ -165,12 +184,29 @@ async fn run_p2p_session(
                 }
                 P2pCommand::Remove { info_hash, delete_files } => {
                     paused_by_user.remove(&info_hash);
+                    battery_allowed_hashes.remove(&info_hash);
                     index_by_hash.remove(&info_hash);
                     engine.remove_by_hash(&hex::encode_upper(info_hash), delete_files).await;
                     st_bg.write().unwrap().remove(&info_hash);
                 }
                 P2pCommand::SetDownloadsDir { dir } => { engine.set_download_dir(dir).await; }
             }
+        }
+
+        let on_ac_now = pwr_bg.load(Ordering::Relaxed);
+        if !on_ac_now && battery_allowed_hashes.is_empty() && pending.is_empty() {
+            bat_ok_bg.store(false, Ordering::SeqCst);
+            let mut map = st_bg.write().unwrap();
+            for st in map.values_mut() {
+                if !matches!(st.state, P2pItemState::Error(_)) {
+                    st.state = P2pItemState::Paused;
+                    st.download_speed_bps = 0;
+                    st.upload_speed_bps = 0;
+                    st.peers_connected = 0;
+                    st.peers_connecting = 0;
+                }
+            }
+            break;
         }
 
         tokio::select! {
@@ -187,49 +223,68 @@ async fn run_p2p_session(
                 dht_good_nodes_bg.store(dht.good_nodes, Ordering::Relaxed);
                 dht_total_nodes_bg.store(dht.total_nodes, Ordering::Relaxed);
                 dht_requests_bg.store(dht.outstanding_requests, Ordering::Relaxed);
+                let on_ac = pwr_bg.load(Ordering::Relaxed);
                 let snaps = engine.snapshots();
-                let mut map = st_bg.write().unwrap();
-                for snap in snaps {
-                    let Some(h20) = parse_hash20(&snap.hash) else { continue; };
-                    let existing_title = map.get(&h20).map(|s| s.title.clone()).unwrap_or_default();
-                    let title = if !matches!(snap.name.as_str(), "resolving magnet..." | "<no metadata>" | "<unnamed>") {
-                        snap.name.clone()
-                    } else if !existing_title.is_empty() {
-                        existing_title
-                    } else {
-                        snap.name.clone()
-                    };
-                    let state = if paused_by_user.contains(&h20) || power_paused {
-                        P2pItemState::Paused
-                    } else if let Some(err) = &snap.error {
-                        P2pItemState::Error(err.clone())
-                    } else if snap.state.starts_with("Resolving") {
-                        P2pItemState::ResolvingMetadata
-                    } else if snap.state.starts_with("Dead") {
-                        P2pItemState::Error("Пиры не найдены".into())
-                    } else if snap.state.contains("Initializing") || snap.state.contains("Checking") {
-                        P2pItemState::Checking
-                    } else if snap.state.contains("Paused") {
-                        P2pItemState::Paused
-                    } else if snap.total_bytes > 0 && snap.progress_bytes >= snap.total_bytes {
-                        P2pItemState::Seeding
-                    } else {
-                        P2pItemState::Downloading
-                    };
-                    map.insert(h20, TorrentStatusInfo {
-                        info_hash: h20, title, state,
-                        progress: (snap.progress_pct / 100.0) as f32,
-                        downloaded_bytes: snap.progress_bytes,
-                        total_bytes: snap.total_bytes,
-                        download_speed_bps: ((snap.download_mbps * 1_000_000.0) / 8.0) as u64,
-                        upload_speed_bps: ((snap.upload_mbps * 1_000_000.0) / 8.0) as u64,
-                        peers_connected: snap.peers_live as usize,
-                        peers_connecting: snap.peers_connecting as usize,
-                        peers_seen: snap.peers_seen as usize,
-                        chapters_ready: snap.chapters_ready,
-                        chapters_total: snap.chapters_total,
-                        output_folder: Some(snap.output_folder),
-                    });
+                let mut to_pause_on_battery: Vec<String> = Vec::new();
+                {
+                    let mut map = st_bg.write().unwrap();
+                    for snap in snaps {
+                        let Some(h20) = parse_hash20(&snap.hash) else { continue; };
+                        let existing_title = map.get(&h20).map(|s| s.title.clone()).unwrap_or_default();
+                        let title = if !matches!(snap.name.as_str(), "resolving magnet..." | "<no metadata>" | "<unnamed>") {
+                            snap.name.clone()
+                        } else if !existing_title.is_empty() {
+                            existing_title
+                        } else {
+                            snap.name.clone()
+                        };
+                        let is_complete = snap.total_bytes > 0 && snap.progress_bytes >= snap.total_bytes;
+                        let forbid_on_battery = !on_ac && (is_complete || !battery_allowed_hashes.contains(&h20));
+                        if forbid_on_battery {
+                            battery_allowed_hashes.remove(&h20);
+                            if !snap.state.contains("Paused") {
+                                to_pause_on_battery.push(snap.hash.clone());
+                            }
+                        }
+                        let state = if paused_by_user.contains(&h20) || forbid_on_battery {
+                            P2pItemState::Paused
+                        } else if let Some(err) = &snap.error {
+                            P2pItemState::Error(err.clone())
+                        } else if snap.state.starts_with("Resolving") {
+                            P2pItemState::ResolvingMetadata
+                        } else if snap.state.starts_with("Dead") {
+                            P2pItemState::Error("Пиры не найдены".into())
+                        } else if snap.state.contains("Initializing") || snap.state.contains("Checking") {
+                            P2pItemState::Checking
+                        } else if snap.state.contains("Paused") {
+                            P2pItemState::Paused
+                        } else if is_complete {
+                            P2pItemState::Seeding
+                        } else {
+                            P2pItemState::Downloading
+                        };
+                        map.insert(h20, TorrentStatusInfo {
+                            info_hash: h20, title, state,
+                            progress: (snap.progress_pct / 100.0) as f32,
+                            downloaded_bytes: snap.progress_bytes,
+                            total_bytes: snap.total_bytes,
+                            download_speed_bps: if forbid_on_battery { 0 } else { ((snap.download_mbps * 1_000_000.0) / 8.0) as u64 },
+                            upload_speed_bps: if forbid_on_battery { 0 } else { ((snap.upload_mbps * 1_000_000.0) / 8.0) as u64 },
+                            peers_connected: if forbid_on_battery { 0 } else { snap.peers_live as usize },
+                            peers_connecting: if forbid_on_battery { 0 } else { snap.peers_connecting as usize },
+                            peers_seen: if forbid_on_battery { 0 } else { snap.peers_seen as usize },
+                            chapters_ready: snap.chapters_ready,
+                            chapters_total: snap.chapters_total,
+                            output_folder: Some(snap.output_folder),
+                        });
+                    }
+                }
+                for h_str in to_pause_on_battery {
+                    engine.pause_by_hash(&h_str).await;
+                }
+                if !on_ac && battery_allowed_hashes.is_empty() {
+                    bat_ok_bg.store(false, Ordering::SeqCst);
+                    break;
                 }
             }
         }
@@ -263,6 +318,13 @@ impl P2pManager {
                 let _ = setpriority(0, 0, 10);
             }
             let mut pending: Vec<P2pCommand> = Vec::new();
+            let has_saved_torrents = || {
+                sd_bg.join("session.json").exists()
+                    || !st_bg.read().map(|m| m.is_empty()).unwrap_or(true)
+            };
+            if pwr_bg.load(Ordering::Relaxed) && has_saved_torrents() {
+                pending.push(P2pCommand::PowerChanged { external_power: true });
+            }
             loop {
                 if pending.is_empty() {
                     let Some(cmd) = rx.blocking_recv() else { break; };
@@ -276,7 +338,12 @@ impl P2pManager {
                     match cmd {
                         P2pCommand::PowerChanged { external_power: p } => {
                             pwr_bg.store(p, Ordering::Relaxed);
-                            if p { bat_ok_bg.store(false, Ordering::Relaxed); }
+                            if p {
+                                bat_ok_bg.store(false, Ordering::Relaxed);
+                                if has_saved_torrents() {
+                                    need_engine = true;
+                                }
+                            }
                         }
                         P2pCommand::StartOrResume { info_hash, title, allow_on_battery } => {
                             if allow_on_battery { bat_ok_bg.store(true, Ordering::Relaxed); }
