@@ -827,10 +827,66 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                VerticalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 2px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Вся книга · " + root.book-stats-text;
+                            color: #90caf9;
+                            font-size: 14px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            horizontal-stretch: 0;
+                            text: root.elapsed-text + " / " + root.total-text;
+                            color: #90caf9;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Rectangle {
+                            height: 44px;
+                            background: transparent;
+                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
+                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.progress, 0.0, 1.0); }
+                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 11px, 0px, parent.width - 22px); y: 11px; width: 22px; height: 22px; border-radius: 11px; background: #90caf9; }
+                            book-seek := TouchArea {
+                                mouse-cursor: pointer;
+                                moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.is-seeking = true;
+                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.preview-seek-ratio(root.progress);
+                                    } else if (ev.kind == PointerEventKind.up) {
+                                        root.is-seeking = false;
+                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
+                                        root.seek-ratio(root.progress);
+                                    } else if (ev.kind == PointerEventKind.cancel) {
+                                        root.is-seeking = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     vertical-stretch: 1;
                     background: transparent;
-                    property <length> art-sz: max(0px, min(self.width - 48px, self.height - 12px));
+                    property <length> art-sz: max(0px, min(self.width, self.height));
 
                     if root.current-book-has-cover && self.art-sz > 40px : Rectangle {
                         width: parent.art-sz;
@@ -936,54 +992,6 @@ export component AppWindow inherits Window {
                     padding-top: 2px;
                     padding-bottom: 2px;
                     spacing: 2px;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "Вся книга · " + root.book-stats-text;
-                            color: #90caf9;
-                            font-size: 14px;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-                        Text {
-                            horizontal-stretch: 0;
-                            text: root.elapsed-text + " / " + root.total-text;
-                            color: #90caf9;
-                            font-size: 14px;
-                            font-weight: 600;
-                            horizontal-alignment: right;
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        Rectangle {
-                            height: 44px;
-                            background: transparent;
-                            Rectangle { y: 18px; height: 8px; border-radius: 4px; background: #2d333d; width: parent.width; }
-                            Rectangle { x: 0px; y: 18px; height: 8px; border-radius: 4px; background: #90caf9; width: parent.width * clamp(root.progress, 0.0, 1.0); }
-                            Rectangle { x: clamp(parent.width * clamp(root.progress, 0.0, 1.0) - 11px, 0px, parent.width - 22px); y: 11px; width: 22px; height: 22px; border-radius: 11px; background: #90caf9; }
-                            book-seek := TouchArea {
-                                mouse-cursor: pointer;
-                                moved => { if (self.pressed) { root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0); root.preview-seek-ratio(root.progress); } }
-                                pointer-event(ev) => {
-                                    if (ev.kind == PointerEventKind.down) {
-                                        root.is-seeking = true;
-                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.preview-seek-ratio(root.progress);
-                                    } else if (ev.kind == PointerEventKind.up) {
-                                        root.is-seeking = false;
-                                        root.progress = clamp(self.mouse-x / self.width, 0.0, 1.0);
-                                        root.seek-ratio(root.progress);
-                                    } else if (ev.kind == PointerEventKind.cancel) {
-                                        root.is-seeking = false;
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     HorizontalLayout {
                         spacing: 8px;

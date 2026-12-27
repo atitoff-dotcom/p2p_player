@@ -1014,22 +1014,38 @@ impl P2pEngine {
                             } else {
                                 (0.0, 0.0, 0, 0, 0, 0)
                             };
-                        let pct = if st.total_bytes > 0 {
-                            (st.progress_bytes as f64 / st.total_bytes as f64) * 100.0
+                        let (prog_bytes, tot_bytes, ch_ready, ch_total, ch_sel) =
+                            if let Some(plan) = sequential {
+                                let mut done_sum = 0u64;
+                                let mut total_sum = 0u64;
+                                let mut ready = 0usize;
+                                for f in &plan.ordered {
+                                    let done = st
+                                        .file_progress
+                                        .get(f.file_idx)
+                                        .copied()
+                                        .unwrap_or(0)
+                                        .min(f.len);
+                                    done_sum = done_sum.saturating_add(done);
+                                    total_sum = total_sum.saturating_add(f.len);
+                                    if done >= f.len {
+                                        ready += 1;
+                                    }
+                                }
+                                (
+                                    done_sum,
+                                    total_sum,
+                                    ready,
+                                    plan.ordered.len(),
+                                    plan.selected_count,
+                                )
+                            } else {
+                                (st.progress_bytes, st.total_bytes, 0, 0, 0)
+                            };
+                        let pct = if tot_bytes > 0 {
+                            (prog_bytes as f64 / tot_bytes as f64) * 100.0
                         } else {
                             0.0
-                        };
-                        let (ch_ready, ch_total, ch_sel) = if let Some(plan) = sequential {
-                            let ready = plan
-                                .ordered
-                                .iter()
-                                .filter(|f| {
-                                    st.file_progress.get(f.file_idx).copied().unwrap_or(0) >= f.len
-                                })
-                                .count();
-                            (ready, plan.ordered.len(), plan.selected_count)
-                        } else {
-                            (0, 0, 0)
                         };
                         TorrentSnapshot {
                             index: t.index,
@@ -1038,8 +1054,8 @@ impl P2pEngine {
                             name: handle.name().unwrap_or_else(|| "<unnamed>".to_string()),
                             state: format!("{:?}", st.state),
                             progress_pct: pct,
-                            progress_bytes: st.progress_bytes,
-                            total_bytes: st.total_bytes,
+                            progress_bytes: prog_bytes,
+                            total_bytes: tot_bytes,
                             download_mbps: dl,
                             upload_mbps: ul,
                             peers_live: live,
