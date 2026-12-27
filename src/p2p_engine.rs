@@ -22,6 +22,9 @@ pub const PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://exodus.desync.com:6969/announce",
     "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.bittorrent.pw:1337/announce",
     "udp://opentracker.io:6969/announce",
     "https://tracker.tamersunion.org:443/announce",
     "https://tracker.gbitt.info:443/announce",
@@ -429,7 +432,13 @@ impl P2pEngine {
         opts.client_name_and_version = Some("AudioBookP2P 0.3".to_string());
 
         opts.dht = Some(DhtSessionConfig {
-            bootstrap_addrs: None,
+            bootstrap_addrs: Some(vec![
+                "router.bittorrent.com:6881".to_string(),
+                "router.utorrent.com:6881".to_string(),
+                "dht.libtorrent.org:25401".to_string(),
+                "dht.aelitis.com:6881".to_string(),
+                "dht.transmissionbt.com:6881".to_string(),
+            ]),
             port: None,
             persistence: Some(DhtPersistenceConfig {
                 config_filename: Some(config.state_dir.join("dht.json")),
@@ -460,9 +469,11 @@ impl P2pEngine {
             proxy_url: None,
             peer_opts: Some(PeerConnectionOptions {
                 connect_timeout: Some(Duration::from_secs(10)),
-                read_write_timeout: Some(Duration::from_secs(20)),
+                read_write_timeout: Some(Duration::from_secs(60)),
+                keep_alive_interval: Some(Duration::from_secs(45)),
                 ..Default::default()
             }),
+            ..Default::default()
         });
 
         opts.trackers = config
