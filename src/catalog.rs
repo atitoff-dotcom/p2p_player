@@ -13,7 +13,7 @@ use thiserror::Error;
 pub const MAGIC_CATALOG: &[u8; 8] = b"ABIDX\x04\x00\x00";
 pub const MAGIC_DELTA: &[u8; 8] = b"ABDLT\x04\x00\x00";
 pub const MAGIC_STORE: &[u8; 8] = b"ABSTR\x04\x00\x00";
-pub const CATALOG_DICT: &[u8] = include_bytes!("../../tools/db/keys/catalog.dict");
+pub const CATALOG_DICT: &[u8] = include_bytes!("../assets/catalog.dict");
 pub const HEADER_LEN: usize = 128;
 pub const DEFAULT_PUBLISHER_PUBKEY_HEX: &str =
     "f52da618bf33258de11332271c06097a1faf0cda1feb9dd8d1d354237692c971";
@@ -748,6 +748,12 @@ pub fn apply_delta_from_source(delta_path: &Path, cache_dir: &Path, expected_pub
 
 pub fn find_default_catalog_file(extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_path) = std::env::var("AUDIOBOOK_CATALOG") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
     for dir in extra_dirs {
         candidates.push(dir.join("catalog.abidx.zst"));
         candidates.push(dir.join("catalog.abidx"));
@@ -761,11 +767,13 @@ pub fn find_default_catalog_file(extra_dirs: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     candidates.extend([
-        PathBuf::from("catalog.abidx.zst"), PathBuf::from("catalog.abidx"), PathBuf::from("catalog_store"),
+        PathBuf::from("catalog.abidx.zst"),
+        PathBuf::from("catalog.abidx"),
+        PathBuf::from("catalog_store"),
         PathBuf::from("/storage/emulated/0/Audiobooks/catalog.abidx.zst"),
         PathBuf::from("/storage/emulated/0/Download/catalog.abidx.zst"),
-        PathBuf::from("tools/db/catalog.abidx.zst"), PathBuf::from("tools/db/catalog_store"),
-        PathBuf::from(r"C:\Users\user\Hobby\utils\AudioBook\tools\db\catalog.abidx.zst"),
+        PathBuf::from("tools/db/catalog.abidx.zst"),
+        PathBuf::from("tools/db/catalog_store"),
     ]);
     candidates.into_iter().find(|p| p.is_file() || (p.is_dir() && p.join("meta.bin").exists()))
 }

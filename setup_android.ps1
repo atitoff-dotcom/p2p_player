@@ -1,6 +1,6 @@
 Set-Location $PSScriptRoot
 $ErrorActionPreference = "Stop"
-$SdkRoot = "C:\android-sdk"
+$SdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "C:\android-sdk" }
 $JdkDir = "$SdkRoot\jdk-17"
 $CmdlineDir = "$SdkRoot\cmdline-tools"
 $LatestDir = "$CmdlineDir\latest"
@@ -11,7 +11,7 @@ if (-not (Test-Path "$JdkDir\bin\java.exe")) {
     Write-Host "Downloading Amazon Corretto OpenJDK 17..."
     $JdkZip = "$SdkRoot\openjdk17.zip"
     if (Test-Path $JdkZip) { Remove-Item $JdkZip -Force }
-    $JdkUrl = "https://corretto.aws"
+    $JdkUrl = "https://corretto.aws/downloads/latest/amazon-corretto-17-x64-windows-jdk.zip"
     & curl.exe -fL --retry 3 -o $JdkZip $JdkUrl
     if ($LASTEXITCODE -eq 0 -and (Get-Item $JdkZip).Length -gt 50000000) {
         $JdkTmp = "$SdkRoot\jdk17_extract"
@@ -39,7 +39,7 @@ if (-not (Test-Path "$LatestDir\bin\sdkmanager.bat")) {
     Write-Host "Downloading Android Command Line Tools..."
     $ZipPath = "$SdkRoot\cmdline-tools.zip"
     if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-    $Url = "https://google.com"
+    $Url = "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip"
     & curl.exe -fL --retry 3 -o $ZipPath $Url
     if ($LASTEXITCODE -ne 0) { throw "Failed to download Android cmdline-tools" }
     if (Test-Path "$CmdlineDir\cmdline-tools") { Remove-Item -Recurse -Force "$CmdlineDir\cmdline-tools" }

@@ -100,7 +100,11 @@ fn run_50k_catalog_benchmark() {
 fn main() {
     let arg1 = std::env::args().nth(1).unwrap_or_default();
     if arg1 == "--test-real-catalog" {
-        let cat_path = PathBuf::from(r"C:\Users\user\Hobby\utils\AudioBook\tools\db\catalog.abidx.zst");
+        let cat_path = std::env::args()
+            .nth(2)
+            .map(PathBuf::from)
+            .or_else(|| audiobook_player::catalog::find_default_catalog_file(&[]))
+            .expect("catalog file not found; pass path as argument or set AUDIOBOOK_CATALOG");
         let cache_dir = std::env::temp_dir().join("abidx_real_test");
         let pk = audiobook_player::catalog::default_publisher_pubkey();
         let t0 = Instant::now();
@@ -122,7 +126,7 @@ fn main() {
     }
 
     let root = if arg1.is_empty() {
-        PathBuf::from(r"D:\Media\Audiobook")
+        PathBuf::from(".")
     } else {
         PathBuf::from(arg1)
     };

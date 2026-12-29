@@ -297,8 +297,13 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// а если в тегах нет — из корня папки книги (cover/folder/front или любое изображение).
 pub fn extract_book_cover_bytes(book: &crate::storage::BookEntry) -> Option<Vec<u8>> {
     let dir = Path::new(&book.dir_path);
+    let is_single_file = dir.is_file();
     if let Some(first_track) = book.tracks.first() {
-        let track_path = dir.join(&first_track.file_name);
+        let track_path = if is_single_file {
+            dir.to_path_buf()
+        } else {
+            dir.join(&first_track.file_name)
+        };
         if let Some(bytes) = extract_embedded_cover(&track_path) {
             if !bytes.is_empty() {
                 return Some(bytes);
@@ -312,7 +317,11 @@ pub fn extract_book_cover_bytes(book: &crate::storage::BookEntry) -> Option<Vec<
             }
         }
     }
-    find_root_cover_bytes(dir)
+    if is_single_file {
+        dir.parent().and_then(find_root_cover_bytes)
+    } else {
+        find_root_cover_bytes(dir)
+    }
 }
 
 fn extract_embedded_cover(track_path: &Path) -> Option<Vec<u8>> {

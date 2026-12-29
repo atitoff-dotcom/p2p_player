@@ -1,17 +1,12 @@
-use crate::catalog::generate_magnet;
-use librqbit::api::TorrentIdOrHash;
-use librqbit::dht::{Id20, PersistentDhtConfig};
-use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, PeerConnectionOptions,
-    Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState,
-};
-use std::collections::HashMap;
+use crate::p2p_engine::{DhtLiveStats, LogSink, P2pConfig, P2pEngine, PUBLIC_TRACKERS};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-fn sanitize_book_folder(title: &str, info_hash: &[u8; 20]) -> String {
+pub fn sanitize_book_folder(title: &str, info_hash: &[u8; 20]) -> String {
     let cleaned: String = title
         .chars()
         .map(|c| match c {
@@ -23,21 +18,17 @@ fn sanitize_book_folder(title: &str, info_hash: &[u8; 20]) -> String {
     let trimmed = cleaned.trim().trim_matches('.');
     let short_hex = hex::encode(&info_hash[..3]);
     if trimmed.is_empty() {
-        format!("book_{}", short_hex)
-    } else {
-        let mut base: String = trimmed.chars().take(80).collect();
-        base = base.trim().trim_matches('.').to_string();
-        if base.is_empty() {
-            format!("book_{}", short_hex)
-        } else {
-            format!("{} [{}]", base, short_hex)
-        }
+        return format!("book_{}", short_hex);
     }
+    let base: String = trimmed.chars().take(80).collect::<String>().trim().trim_matches('.').to_string();
+    if base.is_empty() { format!("book_{}", short_hex) } else { format!("{} [{}]", base, short_hex) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum P2pItemState {
     Queued,
+    ResolvingMetadata,
+    Checking,
     Downloading,
     Seeding,
     Paused,
@@ -55,6 +46,10 @@ pub struct TorrentStatusInfo {
     pub download_speed_bps: u64,
     pub upload_speed_bps: u64,
     pub peers_connected: usize,
+    pub peers_connecting: usize,
+    pub peers_seen: usize,
+    pub chapters_ready: usize,
+    pub chapters_total: usize,
     pub output_folder: Option<PathBuf>,
 }
 
@@ -69,295 +64,253 @@ enum P2pCommand {
 pub struct P2pManager {
     tx: mpsc::UnboundedSender<P2pCommand>,
     statuses: Arc<RwLock<HashMap<[u8; 20], TorrentStatusInfo>>>,
-    engine_running: Arc<std::sync::atomic::AtomicBool>,
-    external_power: Arc<std::sync::atomic::AtomicBool>,
-    allow_battery_downloads: Arc<std::sync::atomic::AtomicBool>,
+    engine_running: Arc<AtomicBool>,
+    external_power: Arc<AtomicBool>,
+    allow_battery_downloads: Arc<AtomicBool>,
+    dht_good_nodes: Arc<AtomicUsize>,
+    dht_total_nodes: Arc<AtomicUsize>,
+    dht_requests: Arc<AtomicUsize>,
     pub downloads_dir: PathBuf,
 }
 
-fn has_persisted_torrents(state_dir: &std::path::Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(state_dir) else { return false; };
-    rd.flatten().any(|e| e.metadata().map(|m| m.is_file() && m.len() > 20).unwrap_or(false))
+fn parse_hash20(hex_str: &str) -> Option<[u8; 20]> {
+    let bytes = hex::decode(hex_str.trim()).ok()?;
+    if bytes.len() != 20 { return None; }
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&bytes);
+    Some(out)
 }
 
+fn blank_status(info_hash: [u8; 20], title: String, state: P2pItemState) -> TorrentStatusInfo {
+    TorrentStatusInfo {
+        info_hash, title, state, progress: 0.0, downloaded_bytes: 0, total_bytes: 0,
+        download_speed_bps: 0, upload_speed_bps: 0, peers_connected: 0, peers_connecting: 0,
+        peers_seen: 0, chapters_ready: 0, chapters_total: 0, output_folder: None,
+    }
+}
 async fn run_p2p_session(
-    mut dl_bg: PathBuf,
+    dl_bg: PathBuf,
     sd_bg: PathBuf,
     st_bg: Arc<RwLock<HashMap<[u8; 20], TorrentStatusInfo>>>,
-    pwr_bg: Arc<std::sync::atomic::AtomicBool>,
-    bat_ok_bg: Arc<std::sync::atomic::AtomicBool>,
+    pwr_bg: Arc<AtomicBool>,
+    bat_ok_bg: Arc<AtomicBool>,
+    dht_good_nodes_bg: Arc<AtomicUsize>,
+    dht_total_nodes_bg: Arc<AtomicUsize>,
+    dht_requests_bg: Arc<AtomicUsize>,
     rx: &mut mpsc::UnboundedReceiver<P2pCommand>,
     initial_cmds: &mut Vec<P2pCommand>,
 ) {
-    use std::sync::atomic::Ordering;
-    use std::time::Instant;
-
-    let mut opts = SessionOptions::default();
-    opts.disable_dht = false;
-    opts.disable_dht_persistence = false;
-    opts.enable_upnp_port_forwarding = false;
-    opts.fastresume = true;
-    opts.dht_config = Some(PersistentDhtConfig {
-        config_filename: Some(sd_bg.join("dht.json")),
-        ..Default::default()
-    });
-    opts.listen_port_range = Some(6881..6899);
-    opts.peer_opts = Some(PeerConnectionOptions {
-        connect_timeout: Some(Duration::from_secs(10)),
-        read_write_timeout: Some(Duration::from_secs(15)),
-        ..Default::default()
-    });
-    opts.trackers = [
-        "http://bt.t-ru.org/ann",
-        "http://bt2.t-ru.org/ann",
-        "http://bt3.t-ru.org/ann",
-        "http://bt4.t-ru.org/ann",
-        "http://retracker.local/announce",
-        "udp://tracker.opentrackr.org:1337/announce",
-        "udp://open.stealth.si:80/announce",
-        "udp://tracker.torrent.eu.org:451/announce",
-        "udp://tracker.openbittorrent.com:6969/announce",
-        "udp://exodus.desync.com:6969/announce",
-        "https://tracker.tamersunion.org:443/announce",
-        "https://tracker.gbitt.info:443/announce",
-    ]
-    .iter()
-    .filter_map(|u| u.parse().ok())
-    .collect();
-    let fallback_trackers = opts.trackers.clone();
-    opts.persistence = Some(SessionPersistenceConfig::Json { folder: Some(sd_bg) });
-
-    struct MulticastGuard;
-    impl Drop for MulticastGuard {
-        fn drop(&mut self) {
-            crate::android_media::set_multicast_lock(false);
-            crate::android_media::set_p2p_active(false);
-        }
-    }
-    crate::android_media::set_multicast_lock(true);
-    crate::android_media::set_p2p_active(true);
-    let _mcast_guard = MulticastGuard;
-    let session = match Session::new_with_opts(dl_bg.clone(), opts).await {
-        Ok(s) => s,
-        Err(e1) => {
-            tracing::error!("[P2P] Session init failed (primary): {:?}", e1);
-            let mut fb = SessionOptions::default();
-            fb.disable_dht = false;
-            fb.disable_dht_persistence = true;
-            fb.enable_upnp_port_forwarding = false;
-            fb.fastresume = true;
-            fb.listen_port_range = None;
-            fb.peer_opts = Some(PeerConnectionOptions {
-                connect_timeout: Some(Duration::from_secs(10)),
-                read_write_timeout: Some(Duration::from_secs(15)),
-                ..Default::default()
-            });
-            fb.trackers = fallback_trackers;
-            match Session::new_with_opts(dl_bg.clone(), fb).await {
-                Ok(s) => s,
-                Err(e2) => {
-                    let msg = format!("P2P init: {}", e2);
-                    tracing::error!("[P2P] Session init failed (fallback): {:?}", e2);
-                    let mut map = st_bg.write().unwrap();
-                    for cmd in initial_cmds.drain(..) {
-                        if let P2pCommand::StartOrResume { info_hash, title, .. } = cmd {
-                            map.insert(info_hash, TorrentStatusInfo {
-                                info_hash, title, state: P2pItemState::Error(msg.clone()),
-                                progress: 0.0, downloaded_bytes: 0, total_bytes: 0,
-                                download_speed_bps: 0, upload_speed_bps: 0, peers_connected: 0, output_folder: None,
-                            });
-                        }
-                    }
-                    return;
-                }
-            }
-        }
+    let cfg = P2pConfig {
+        download_dir: dl_bg.clone(),
+        state_dir: sd_bg.clone(),
+        ipv4_only: true,
+        enable_utp: true,
+        enable_upnp: true,
+        enable_lsd: true,
+        peer_limit: 60,
+        resolve_timeout: Duration::from_secs(35),
+        resolve_max_attempts: 3,
+        sequential_window: 3,
+        trackers: PUBLIC_TRACKERS.iter().map(|s| (*s).to_string()).collect(),
     };
+    let Ok(engine) = P2pEngine::start(cfg, LogSink::new(256)).await else { return; };
 
-    if let Some(listen_port) = session.tcp_listen_port() {
-        tokio::spawn(spawn_custom_upnp_mapper(listen_port));
+    let mut next_index: usize = 1000;
+    let mut index_by_hash: HashMap<[u8; 20], usize> = HashMap::new();
+    let mut paused_by_user: HashSet<[u8; 20]> = HashSet::new();
+    let mut battery_allowed_hashes: HashSet<[u8; 20]> = HashSet::new();
+    let mut pending = std::mem::take(initial_cmds);
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    if pwr_bg.load(Ordering::Relaxed) {
+        engine.resume_all().await;
     }
-    let init_h = std::sync::Mutex::new(HashMap::<[u8; 20], Arc<ManagedTorrent>>::new());
-    session.with_torrents(|it| {
-        let mut g = init_h.lock().unwrap();
-        for (_, h) in it { g.insert(h.info_hash().0, h.clone()); }
-    });
-    let mut handles = init_h.into_inner().unwrap();
-    let mut idle_since: Option<Instant> = None;
-    tracing::info!("[P2P] Session ready (downloads={}, restored_torrents={})", dl_bg.display(), handles.len());
-    let mut tick = tokio::time::interval(Duration::from_millis(800));
-    let mut last_telemetry = Instant::now() - Duration::from_secs(10);
 
     loop {
-        for cmd in initial_cmds.drain(..) {
+        for cmd in pending.drain(..) {
             match cmd {
-                P2pCommand::StartOrResume { info_hash, title, allow_on_battery } => {
-                    if allow_on_battery { bat_ok_bg.store(true, Ordering::Relaxed); }
-                    if !pwr_bg.load(Ordering::Relaxed) && !bat_ok_bg.load(Ordering::Relaxed) {
-                        st_bg.write().unwrap().insert(info_hash, TorrentStatusInfo {
-                            info_hash, title, state: P2pItemState::Error("Подключите зарядное устройство".into()),
-                            progress: 0.0, downloaded_bytes: 0, total_bytes: 0,
-                            download_speed_bps: 0, upload_speed_bps: 0, peers_connected: 0, output_folder: None,
-                        });
-                        continue;
-                    }
-                    idle_since = None;
-                    if let Some(h) = handles.get(&info_hash) {
-                        let _ = session.unpause(h).await;
+                P2pCommand::PowerChanged { external_power } => {
+                    pwr_bg.store(external_power, Ordering::SeqCst);
+                    if external_power {
+                        bat_ok_bg.store(false, Ordering::SeqCst);
+                        battery_allowed_hashes.clear();
+                        engine.resume_all().await;
+                        for h in &paused_by_user {
+                            engine.pause_by_hash(&hex::encode_upper(h)).await;
+                        }
                     } else {
-                        let book_dir = dl_bg.join(sanitize_book_folder(&title, &info_hash));
-                        let _ = std::fs::create_dir_all(&book_dir);
-                        st_bg.write().unwrap().insert(info_hash, TorrentStatusInfo {
-                            info_hash, title: title.clone(), state: P2pItemState::Queued, progress: 0.0,
-                            downloaded_bytes: 0, total_bytes: 0, download_speed_bps: 0,
-                            upload_speed_bps: 0, peers_connected: 0, output_folder: Some(book_dir.clone()),
-                        });
-                        let magnet = generate_magnet(&info_hash, &title);
-                        let add_opts = AddTorrentOptions {
-                            overwrite: true, output_folder: Some(book_dir.to_string_lossy().to_string()), ..Default::default()
-                        };
-                        match session.add_torrent(AddTorrent::from_url(magnet), Some(add_opts)).await {
-                            Ok(AddTorrentResponse::Added(_, h)) | Ok(AddTorrentResponse::AlreadyManaged(_, h)) => {
-                                handles.insert(info_hash, h);
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::error!("[P2P] add_torrent failed: {:?}", e);
-                                st_bg.write().unwrap().insert(info_hash, TorrentStatusInfo {
-                                    info_hash, title, state: P2pItemState::Error(format!("Торрент: {}", e)),
-                                    progress: 0.0, downloaded_bytes: 0, total_bytes: 0,
-                                    download_speed_bps: 0, upload_speed_bps: 0, peers_connected: 0, output_folder: Some(book_dir),
-                                });
+                        for snap in engine.snapshots() {
+                            let Some(h20) = parse_hash20(&snap.hash) else { continue; };
+                            let done = snap.total_bytes > 0 && snap.progress_bytes >= snap.total_bytes;
+                            if done || !battery_allowed_hashes.contains(&h20) {
+                                battery_allowed_hashes.remove(&h20);
+                                engine.pause_by_hash(&snap.hash).await;
                             }
                         }
+                    }
+                }
+                P2pCommand::StartOrResume { info_hash, title, allow_on_battery } => {
+                    if allow_on_battery {
+                        bat_ok_bg.store(true, Ordering::SeqCst);
+                        battery_allowed_hashes.insert(info_hash);
+                    }
+                    let on_ac = pwr_bg.load(Ordering::Relaxed);
+                    if !on_ac && !battery_allowed_hashes.contains(&info_hash) {
+                        st_bg.write().unwrap().insert(
+                            info_hash,
+                            blank_status(info_hash, title, P2pItemState::Error("Подключите зарядное устройство".into())),
+                        );
+                        continue;
+                    }
+                    crate::android_media::request_battery_optimization_exemption();
+                    paused_by_user.remove(&info_hash);
+                    let hash_hex = hex::encode_upper(info_hash);
+                    let folder = sanitize_book_folder(&title, &info_hash);
+                    if !engine.resume_by_hash(&hash_hex).await {
+                        let idx = *index_by_hash.entry(info_hash).or_insert_with(|| { let i = next_index; next_index += 1; i });
+                        engine.spawn_add_magnet_in_folder(idx, &hash_hex, folder);
                     }
                 }
                 P2pCommand::Pause { info_hash } => {
-                    if let Some(h) = handles.get(&info_hash) { let _ = session.pause(h).await; }
-                }
-                P2pCommand::Remove { info_hash, delete_files } => {
-                    handles.remove(&info_hash);
-                    let _ = session.delete(TorrentIdOrHash::Hash(Id20::new(info_hash)), delete_files).await;
-                    st_bg.write().unwrap().remove(&info_hash);
-                }
-                P2pCommand::PowerChanged { external_power: p } => {
-                    pwr_bg.store(p, Ordering::Relaxed);
-                    if p {
-                        bat_ok_bg.store(false, Ordering::Relaxed);
-                    } else if !bat_ok_bg.load(Ordering::Relaxed) {
-                        for h in handles.values() { let _ = session.pause(h).await; }
+                    paused_by_user.insert(info_hash);
+                    battery_allowed_hashes.remove(&info_hash);
+                    engine.pause_by_hash(&hex::encode_upper(info_hash)).await;
+                    if let Some(st) = st_bg.write().unwrap().get_mut(&info_hash) {
+                        st.state = P2pItemState::Paused;
+                        st.download_speed_bps = 0; st.upload_speed_bps = 0;
+                        st.peers_connected = 0; st.peers_connecting = 0;
                     }
                 }
-                P2pCommand::SetDownloadsDir { dir } => {
-                    let _ = std::fs::create_dir_all(&dir);
-                    dl_bg = dir;
+                P2pCommand::Remove { info_hash, delete_files } => {
+                    paused_by_user.remove(&info_hash);
+                    battery_allowed_hashes.remove(&info_hash);
+                    index_by_hash.remove(&info_hash);
+                    engine.remove_by_hash(&hex::encode_upper(info_hash), delete_files).await;
+                    st_bg.write().unwrap().remove(&info_hash);
                 }
+                P2pCommand::SetDownloadsDir { dir } => { engine.set_download_dir(dir).await; }
             }
         }
 
-        tokio::select! {
-            maybe_cmd = rx.recv() => {
-                match maybe_cmd { Some(c) => initial_cmds.push(c), None => break }
-            }
-            _ = tick.tick() => {
-                let on_ac = pwr_bg.load(Ordering::Relaxed);
-                let can_run = on_ac || bat_ok_bg.load(Ordering::Relaxed);
-                if !can_run {
-                    for h in handles.values() {
-                        if !matches!(h.stats().state, TorrentStatsState::Paused) { let _ = session.pause(h).await; }
-                    }
+        let on_ac_now = pwr_bg.load(Ordering::Relaxed);
+        if !on_ac_now && battery_allowed_hashes.is_empty() && pending.is_empty() {
+            bat_ok_bg.store(false, Ordering::SeqCst);
+            let mut map = st_bg.write().unwrap();
+            for st in map.values_mut() {
+                if !matches!(st.state, P2pItemState::Error(_)) {
+                    st.state = P2pItemState::Paused;
+                    st.download_speed_bps = 0;
+                    st.upload_speed_bps = 0;
+                    st.peers_connected = 0;
+                    st.peers_connecting = 0;
                 }
-                let mut any_active = false;
-                let emit_telemetry = !handles.is_empty() && last_telemetry.elapsed() >= Duration::from_secs(5);
-                if emit_telemetry { last_telemetry = Instant::now(); }
+            }
+            break;
+        }
+
+        tokio::select! {
+            maybe_cmd = rx.recv() => match maybe_cmd {
+                Some(cmd) => {
+                    pending.push(cmd);
+                    while let Ok(more) = rx.try_recv() { pending.push(more); }
+                }
+                None => break,
+            },
+            _ = tick.tick() => {
+                engine.tick_maintenance().await;
+                let dht = engine.dht_stats_raw().await;
+                dht_good_nodes_bg.store(dht.good_nodes, Ordering::Relaxed);
+                dht_total_nodes_bg.store(dht.total_nodes, Ordering::Relaxed);
+                dht_requests_bg.store(dht.outstanding_requests, Ordering::Relaxed);
+                let on_ac = pwr_bg.load(Ordering::Relaxed);
+                let snaps = engine.snapshots();
+                let mut to_pause_on_battery: Vec<String> = Vec::new();
                 {
                     let mut map = st_bg.write().unwrap();
-                    for (ih, h) in &handles {
-                        let stats = h.stats();
-                        let (total, done) = (stats.total_bytes, stats.progress_bytes);
-                        let progress = if total > 0 { (done as f64 / total as f64) as f32 } else { 0.0 };
-                        let (dl_bps, ul_bps, peers) = if let Some(live) = &stats.live {
-                            let ps = &live.snapshot.peer_stats;
-                            if emit_telemetry {
-                                tracing::info!(
-                                    "[P2P] {} state={:?} {:.1}% ({}/{}) dl={:.2}MB/s ul={:.2}MB/s peers(live={}, conn={}, queued={}, seen={}, dead={})",
-                                    hex::encode(&ih[..4]),
-                                    stats.state,
-                                    progress * 100.0,
-                                    done,
-                                    total,
-                                    live.download_speed.mbps,
-                                    live.upload_speed.mbps,
-                                    ps.live,
-                                    ps.connecting,
-                                    ps.queued,
-                                    ps.seen,
-                                    ps.dead
-                                );
-                            }
-                            ((live.download_speed.mbps * 1_048_576.0) as u64, (live.upload_speed.mbps * 1_048_576.0) as u64, ps.live)
+                    for snap in snaps {
+                        let Some(h20) = parse_hash20(&snap.hash) else { continue; };
+                        let existing_title = map.get(&h20).map(|s| s.title.clone()).unwrap_or_default();
+                        let title = if !matches!(snap.name.as_str(), "resolving magnet..." | "<no metadata>" | "<unnamed>") {
+                            snap.name.clone()
+                        } else if !existing_title.is_empty() {
+                            existing_title
                         } else {
-                            if emit_telemetry {
-                                tracing::info!("[P2P] {} state={:?} (initializing/no live stats)", hex::encode(&ih[..4]), stats.state);
+                            snap.name.clone()
+                        };
+                        let is_complete = snap.total_bytes > 0 && snap.progress_bytes >= snap.total_bytes;
+                        let forbid_on_battery = !on_ac && (is_complete || !battery_allowed_hashes.contains(&h20));
+                        if forbid_on_battery {
+                            battery_allowed_hashes.remove(&h20);
+                            if !snap.state.contains("Paused") {
+                                to_pause_on_battery.push(snap.hash.clone());
                             }
-                            (0, 0, 0)
-                        };
-                        let state = match stats.state {
-                            TorrentStatsState::Initializing => P2pItemState::Queued,
-                            TorrentStatsState::Paused => P2pItemState::Paused,
-                            TorrentStatsState::Error => P2pItemState::Error(stats.error.unwrap_or_else(|| "Ошибка".into())),
-                            TorrentStatsState::Live => if stats.finished { P2pItemState::Seeding } else { P2pItemState::Downloading },
-                        };
-                        if matches!(state, P2pItemState::Queued | P2pItemState::Downloading | P2pItemState::Seeding) {
-                            any_active = true;
                         }
-                        let prev_entry = map.get(ih);
-                        let out_dir = prev_entry.and_then(|s| s.output_folder.clone()).or_else(|| Some(dl_bg.clone()));
-                        let title = prev_entry
-                            .map(|s| s.title.clone())
-                            .filter(|t| !t.is_empty())
-                            .or_else(|| h.name())
-                            .unwrap_or_else(|| hex::encode(&ih[..4]));
-                        map.insert(*ih, TorrentStatusInfo {
-                            info_hash: *ih, title, state, progress, downloaded_bytes: done, total_bytes: total,
-                            download_speed_bps: dl_bps, upload_speed_bps: ul_bps, peers_connected: peers, output_folder: out_dir,
+                        let state = if paused_by_user.contains(&h20) || forbid_on_battery {
+                            P2pItemState::Paused
+                        } else if let Some(err) = &snap.error {
+                            P2pItemState::Error(err.clone())
+                        } else if snap.state.starts_with("Resolving") {
+                            P2pItemState::ResolvingMetadata
+                        } else if snap.state.starts_with("Dead") {
+                            P2pItemState::Error("Пиры не найдены".into())
+                        } else if snap.state.contains("Initializing") || snap.state.contains("Checking") {
+                            P2pItemState::Checking
+                        } else if snap.state.contains("Paused") {
+                            P2pItemState::Paused
+                        } else if is_complete {
+                            P2pItemState::Seeding
+                        } else {
+                            P2pItemState::Downloading
+                        };
+                        map.insert(h20, TorrentStatusInfo {
+                            info_hash: h20, title, state,
+                            progress: (snap.progress_pct / 100.0) as f32,
+                            downloaded_bytes: snap.progress_bytes,
+                            total_bytes: snap.total_bytes,
+                            download_speed_bps: if forbid_on_battery { 0 } else { ((snap.download_mbps * 1_000_000.0) / 8.0) as u64 },
+                            upload_speed_bps: if forbid_on_battery { 0 } else { ((snap.upload_mbps * 1_000_000.0) / 8.0) as u64 },
+                            peers_connected: if forbid_on_battery { 0 } else { snap.peers_live as usize },
+                            peers_connecting: if forbid_on_battery { 0 } else { snap.peers_connecting as usize },
+                            peers_seen: if forbid_on_battery { 0 } else { snap.peers_seen as usize },
+                            chapters_ready: snap.chapters_ready,
+                            chapters_total: snap.chapters_total,
+                            output_folder: Some(snap.output_folder),
                         });
                     }
                 }
-                if !can_run { break; }
-                if !any_active {
-                    let start_idle = *idle_since.get_or_insert_with(Instant::now);
-                    if start_idle.elapsed() >= Duration::from_secs(15) {
-                        if !on_ac { bat_ok_bg.store(false, Ordering::Relaxed); }
-                        break;
-                    }
-                } else {
-                    idle_since = None;
+                for h_str in to_pause_on_battery {
+                    engine.pause_by_hash(&h_str).await;
+                }
+                if !on_ac && battery_allowed_hashes.is_empty() {
+                    bat_ok_bg.store(false, Ordering::SeqCst);
+                    break;
                 }
             }
         }
     }
-    drop(handles);
-    let _ = session.stop().await;
+    engine.shutdown().await;
 }
-
 impl P2pManager {
     pub fn start(downloads_dir: PathBuf, state_dir: PathBuf) -> Self {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let _ = std::fs::create_dir_all(&downloads_dir);
         let _ = std::fs::create_dir_all(&state_dir);
 
         let (tx, mut rx) = mpsc::unbounded_channel::<P2pCommand>();
-        let statuses: Arc<RwLock<HashMap<[u8; 20], TorrentStatusInfo>>> = Arc::new(RwLock::new(HashMap::new()));
+        let statuses = Arc::new(RwLock::new(HashMap::new()));
         let engine_running = Arc::new(AtomicBool::new(false));
         let external_power = Arc::new(AtomicBool::new(crate::android_media::is_external_power()));
         let allow_battery_downloads = Arc::new(AtomicBool::new(false));
-        let (st_bg, mut dl_bg, sd_bg, run_bg, pwr_bg, bat_ok_bg) = (
+        let dht_good_nodes = Arc::new(AtomicUsize::new(0));
+        let dht_total_nodes = Arc::new(AtomicUsize::new(0));
+        let dht_requests = Arc::new(AtomicUsize::new(0));
+
+        let (st_bg, mut dl_bg, sd_bg, run_bg, pwr_bg, bat_ok_bg, dn_good_bg, dn_total_bg, dr_bg) = (
             Arc::clone(&statuses), downloads_dir.clone(), state_dir,
             Arc::clone(&engine_running), Arc::clone(&external_power),
-            Arc::clone(&allow_battery_downloads),
+            Arc::clone(&allow_battery_downloads), Arc::clone(&dht_good_nodes),
+            Arc::clone(&dht_total_nodes), Arc::clone(&dht_requests),
         );
-
         std::thread::Builder::new().name("p2p-lazy-sup".into()).spawn(move || {
             #[cfg(unix)]
             unsafe {
@@ -365,40 +318,40 @@ impl P2pManager {
                 let _ = setpriority(0, 0, 10);
             }
             let mut pending: Vec<P2pCommand> = Vec::new();
-            let mut boot_checked = false;
-
+            let has_saved_torrents = || {
+                sd_bg.join("session.json").exists()
+                    || !st_bg.read().map(|m| m.is_empty()).unwrap_or(true)
+            };
+            if pwr_bg.load(Ordering::Relaxed) && has_saved_torrents() {
+                pending.push(P2pCommand::PowerChanged { external_power: true });
+            }
             loop {
                 if pending.is_empty() {
-                    if !boot_checked {
-                        boot_checked = true;
-                        if !(pwr_bg.load(Ordering::Relaxed) && has_persisted_torrents(&sd_bg)) {
-                            let Some(cmd) = rx.blocking_recv() else { break; };
-                            pending.push(cmd);
-                        }
-                    } else {
-                        let Some(cmd) = rx.blocking_recv() else { break; };
-                        pending.push(cmd);
-                    }
+                    let Some(cmd) = rx.blocking_recv() else { break; };
+                    pending.push(cmd);
                 }
                 while let Ok(c) = rx.try_recv() { pending.push(c); }
 
                 let mut need_engine = false;
-                let mut cmds: Vec<P2pCommand> = Vec::new();
+                let mut cmds = Vec::new();
                 for cmd in pending.drain(..) {
                     match cmd {
                         P2pCommand::PowerChanged { external_power: p } => {
                             pwr_bg.store(p, Ordering::Relaxed);
-                            if p { bat_ok_bg.store(false, Ordering::Relaxed); }
-                            if p && has_persisted_torrents(&sd_bg) { need_engine = true; }
+                            if p {
+                                bat_ok_bg.store(false, Ordering::Relaxed);
+                                if has_saved_torrents() {
+                                    need_engine = true;
+                                }
+                            }
                         }
                         P2pCommand::StartOrResume { info_hash, title, allow_on_battery } => {
                             if allow_on_battery { bat_ok_bg.store(true, Ordering::Relaxed); }
                             if !pwr_bg.load(Ordering::Relaxed) && !bat_ok_bg.load(Ordering::Relaxed) {
-                                st_bg.write().unwrap().insert(info_hash, TorrentStatusInfo {
-                                    info_hash, title, state: P2pItemState::Error("Подключите зарядное устройство".into()),
-                                    progress: 0.0, downloaded_bytes: 0, total_bytes: 0,
-                                    download_speed_bps: 0, upload_speed_bps: 0, peers_connected: 0, output_folder: None,
-                                });
+                                st_bg.write().unwrap().insert(
+                                    info_hash,
+                                    blank_status(info_hash, title, P2pItemState::Error("Подключите зарядное устройство".into())),
+                                );
                             } else {
                                 need_engine = true;
                                 cmds.push(P2pCommand::StartOrResume { info_hash, title, allow_on_battery });
@@ -411,7 +364,8 @@ impl P2pManager {
                         P2pCommand::Pause { info_hash } => {
                             if let Some(st) = st_bg.write().unwrap().get_mut(&info_hash) {
                                 st.state = P2pItemState::Paused;
-                                st.download_speed_bps = 0; st.upload_speed_bps = 0; st.peers_connected = 0;
+                                st.download_speed_bps = 0; st.upload_speed_bps = 0;
+                                st.peers_connected = 0; st.peers_connecting = 0; st.peers_seen = 0;
                             }
                         }
                         P2pCommand::SetDownloadsDir { dir } => {
@@ -423,298 +377,85 @@ impl P2pManager {
                 if !need_engine { continue; }
 
                 let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .on_thread_start(|| {
-                        #[cfg(unix)]
-                        unsafe {
-                            extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; }
-                            let _ = setpriority(0, 0, 10);
-                        }
-                    })
-                    .enable_all().build() else { continue; };
+                    .worker_threads(2)
+                    .enable_all()
+                    .build() else { continue; };
 
                 run_bg.store(true, Ordering::SeqCst);
-                rt.block_on(run_p2p_session(dl_bg.clone(), sd_bg.clone(), Arc::clone(&st_bg), Arc::clone(&pwr_bg), Arc::clone(&bat_ok_bg), &mut rx, &mut cmds));
+                rt.block_on(run_p2p_session(
+                    dl_bg.clone(), sd_bg.clone(), Arc::clone(&st_bg),
+                    Arc::clone(&pwr_bg), Arc::clone(&bat_ok_bg),
+                    Arc::clone(&dn_good_bg), Arc::clone(&dn_total_bg), Arc::clone(&dr_bg),
+                    &mut rx, &mut cmds,
+                ));
                 drop(rt);
                 run_bg.store(false, Ordering::SeqCst);
+                dn_good_bg.store(0, Ordering::Relaxed);
+                dn_total_bg.store(0, Ordering::Relaxed);
+                dr_bg.store(0, Ordering::Relaxed);
             }
         }).expect("failed to spawn p2p supervisor thread");
 
-        Self { tx, statuses, engine_running, external_power, allow_battery_downloads, downloads_dir }
+        Self {
+            tx,
+            statuses,
+            engine_running,
+            external_power,
+            allow_battery_downloads,
+            dht_good_nodes,
+            dht_total_nodes,
+            dht_requests,
+            downloads_dir,
+        }
     }
 
     pub fn set_external_power(&self, external_power: bool) {
-        let prev = self.external_power.swap(external_power, std::sync::atomic::Ordering::SeqCst);
-        if prev != external_power { let _ = self.tx.send(P2pCommand::PowerChanged { external_power }); }
-    }
-    pub fn is_external_power(&self) -> bool { self.external_power.load(std::sync::atomic::Ordering::Relaxed) }
-    pub fn is_engine_running(&self) -> bool { self.engine_running.load(std::sync::atomic::Ordering::Relaxed) }
-    pub fn is_battery_download_allowed(&self) -> bool { self.allow_battery_downloads.load(std::sync::atomic::Ordering::Relaxed) }
-
-    pub fn download_or_resume(&self, info_hash: [u8; 20], title: String, allow_on_battery: bool) {
-        if allow_on_battery {
-            self.allow_battery_downloads.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.external_power.swap(external_power, Ordering::SeqCst) != external_power {
+            let _ = self.tx.send(P2pCommand::PowerChanged { external_power });
         }
+    }
+    pub fn is_external_power(&self) -> bool { self.external_power.load(Ordering::Relaxed) }
+    pub fn is_engine_running(&self) -> bool { self.engine_running.load(Ordering::Relaxed) }
+    pub fn is_battery_download_allowed(&self) -> bool { self.allow_battery_downloads.load(Ordering::Relaxed) }
+    pub fn dht_stats(&self) -> DhtLiveStats {
+        DhtLiveStats {
+            good_nodes: self.dht_good_nodes.load(Ordering::Relaxed),
+            total_nodes: self.dht_total_nodes.load(Ordering::Relaxed),
+            outstanding_requests: self.dht_requests.load(Ordering::Relaxed),
+        }
+    }
+    pub fn download_or_resume(&self, info_hash: [u8; 20], title: String, allow_on_battery: bool) {
+        if allow_on_battery { self.allow_battery_downloads.store(true, Ordering::SeqCst); }
         if let Ok(mut map) = self.statuses.write() {
-            map.entry(info_hash).and_modify(|st| {
-                st.state = P2pItemState::Queued;
-                if st.title.is_empty() { st.title = title.clone(); }
-            }).or_insert(TorrentStatusInfo {
-                info_hash,
-                title: title.clone(),
-                state: P2pItemState::Queued,
-                progress: 0.0,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                download_speed_bps: 0,
-                upload_speed_bps: 0,
-                peers_connected: 0,
-                output_folder: None,
-            });
+            map.entry(info_hash)
+                .and_modify(|st| { st.state = P2pItemState::Queued; if st.title.is_empty() { st.title = title.clone(); } })
+                .or_insert_with(|| blank_status(info_hash, title.clone(), P2pItemState::Queued));
         }
         let _ = self.tx.send(P2pCommand::StartOrResume { info_hash, title, allow_on_battery });
     }
 
-    pub fn has_any_status(&self) -> bool {
-        self.statuses.read().map(|m| !m.is_empty()).unwrap_or(false)
-    }
-
-    pub fn pause(&self, info_hash: [u8; 20]) {
-        let _ = self.tx.send(P2pCommand::Pause { info_hash });
-    }
-
+    pub fn has_any_status(&self) -> bool { self.statuses.read().map(|m| !m.is_empty()).unwrap_or(false) }
+    pub fn pause(&self, info_hash: [u8; 20]) { let _ = self.tx.send(P2pCommand::Pause { info_hash }); }
     pub fn remove(&self, info_hash: [u8; 20], delete_files: bool) {
-        if let Ok(mut map) = self.statuses.write() {
-            map.remove(&info_hash);
-        }
+        if let Ok(mut map) = self.statuses.write() { map.remove(&info_hash); }
         let _ = self.tx.send(P2pCommand::Remove { info_hash, delete_files });
     }
-
-    pub fn set_downloads_dir(&self, dir: PathBuf) {
-        let _ = self.tx.send(P2pCommand::SetDownloadsDir { dir });
-    }
-
-    pub fn get_status(&self, info_hash: &[u8; 20]) -> Option<TorrentStatusInfo> {
-        self.statuses.read().ok()?.get(info_hash).cloned()
-    }
-
-    pub fn all_statuses(&self) -> Vec<TorrentStatusInfo> {
-        self.statuses.read().map(|m| m.values().cloned().collect()).unwrap_or_default()
-    }
+    pub fn set_downloads_dir(&self, dir: PathBuf) { let _ = self.tx.send(P2pCommand::SetDownloadsDir { dir }); }
+    pub fn get_status(&self, info_hash: &[u8; 20]) -> Option<TorrentStatusInfo> { self.statuses.read().ok()?.get(info_hash).cloned() }
+    pub fn all_statuses(&self) -> Vec<TorrentStatusInfo> { self.statuses.read().map(|m| m.values().cloned().collect()).unwrap_or_default() }
 
     pub fn active_summary(&self) -> (usize, usize, u64, u64) {
         let Ok(map) = self.statuses.read() else { return (0, 0, 0, 0); };
         let (mut dl_cnt, mut seed_cnt, mut dl_bps, mut ul_bps) = (0, 0, 0, 0);
         for st in map.values() {
             match st.state {
-                P2pItemState::Downloading | P2pItemState::Queued => {
-                    dl_cnt += 1;
-                    dl_bps += st.download_speed_bps;
-                    ul_bps += st.upload_speed_bps;
+                P2pItemState::Downloading | P2pItemState::ResolvingMetadata | P2pItemState::Checking => {
+                    dl_cnt += 1; dl_bps += st.download_speed_bps; ul_bps += st.upload_speed_bps;
                 }
-                P2pItemState::Seeding => {
-                    seed_cnt += 1;
-                    ul_bps += st.upload_speed_bps;
-                }
+                P2pItemState::Seeding => { seed_cnt += 1; ul_bps += st.upload_speed_bps; }
                 _ => {}
             }
         }
         (dl_cnt, seed_cnt, dl_bps, ul_bps)
     }
-}
-
-
-async fn spawn_custom_upnp_mapper(port: u16) {
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("[UPnP] HTTP client init failed: {}", e);
-            return;
-        }
-    };
-
-    loop {
-        let locations = tokio::task::spawn_blocking(ssdp_discover_locations)
-            .await
-            .unwrap_or_default();
-
-        if locations.is_empty() {
-            tracing::info!("[UPnP] SSDP discovered 0 rootdevice locations");
-        } else {
-            let mut mapped_any = false;
-            for loc in locations {
-                if try_map_igd(&client, &loc, port).await {
-                    mapped_any = true;
-                    break;
-                }
-            }
-            if !mapped_any {
-                tracing::warn!("[UPnP] No compatible WANIPConnection/WANPPPConnection service mapped");
-            }
-        }
-
-        // Renew lease every 25 minutes (lease = 3600s)
-        tokio::time::sleep(Duration::from_secs(25 * 60)).await;
-    }
-}
-
-fn ssdp_discover_locations() -> Vec<String> {
-    use std::collections::HashSet;
-    use std::net::UdpSocket;
-
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    let sock = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("[UPnP] SSDP bind failed: {}", e);
-            return out;
-        }
-    };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(800)));
-
-    let req = concat!(
-        "M-SEARCH * HTTP/1.1\r\n",
-        "HOST: 239.255.255.250:1900\r\n",
-        "MAN: \"ssdp:discover\"\r\n",
-        "MX: 2\r\n",
-        "ST: upnp:rootdevice\r\n\r\n"
-    );
-
-    for _ in 0..2 {
-        let _ = sock.send_to(req.as_bytes(), "239.255.255.250:1900");
-        let mut buf = [0u8; 4096];
-        let deadline = std::time::Instant::now() + Duration::from_millis(1600);
-        while std::time::Instant::now() < deadline {
-            match sock.recv_from(&mut buf) {
-                Ok((n, _)) => {
-                    let txt = String::from_utf8_lossy(&buf[..n]);
-                    for line in txt.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.len() > 9 && trimmed[..9].eq_ignore_ascii_case("location:") {
-                            let url = trimmed[9..].trim().to_string();
-                            if !url.is_empty() && seen.insert(url.clone()) {
-                                out.push(url);
-                            }
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        if !out.is_empty() {
-            break;
-        }
-    }
-    out
-}
-
-async fn try_map_igd(client: &reqwest::Client, location: &str, port: u16) -> bool {
-    let xml = match client.get(location).send().await {
-        Ok(r) if r.status().is_success() => match r.text().await {
-            Ok(t) => t,
-            Err(_) => return false,
-        },
-        _ => return false,
-    };
-
-    let supported = [
-        "urn:schemas-upnp-org:service:WANPPPConnection:1",
-        "urn:schemas-upnp-org:service:WANIPConnection:1",
-        "urn:schemas-upnp-org:service:WANIPConnection:2",
-    ];
-
-    let mut found: Option<(&str, String)> = None;
-    let mut rest = xml.as_str();
-    while let Some(s_idx) = rest.find("<service>") {
-        rest = &rest[s_idx + 9..];
-        let Some(e_idx) = rest.find("</service>") else { break; };
-        let block = &rest[..e_idx];
-        rest = &rest[e_idx + 10..];
-
-        if let Some(st) = supported.iter().copied().find(|st| block.contains(st)) {
-            if let Some(ctrl) = extract_xml_tag(block, "controlURL") {
-                found = Some((st, ctrl));
-                break;
-            }
-        }
-    }
-
-    let Some((service_type, control_path)) = found else {
-        return false;
-    };
-
-    let Ok(base) = reqwest::Url::parse(location) else { return false; };
-    let Ok(control_url) = base.join(&control_path) else { return false; };
-
-    let gw_host = control_url.host_str().unwrap_or("192.168.1.1").to_string();
-    let gw_port = control_url.port_or_known_default().unwrap_or(80);
-    let local_ip = match std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| { s.connect((gw_host.as_str(), gw_port))?; s.local_addr() })
-    {
-        Ok(addr) => addr.ip().to_string(),
-        Err(_) => return false,
-    };
-
-    let mut ok_any = false;
-    for proto in ["TCP", "UDP"] {
-        let body = format!(
-            concat!(
-                "<?xml version=\"1.0\"?>",
-                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" ",
-                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">",
-                "<s:Body>",
-                "<u:AddPortMapping xmlns:u=\"{st}\">",
-                "<NewRemoteHost></NewRemoteHost>",
-                "<NewExternalPort>{port}</NewExternalPort>",
-                "<NewProtocol>{proto}</NewProtocol>",
-                "<NewInternalPort>{port}</NewInternalPort>",
-                "<NewInternalClient>{ip}</NewInternalClient>",
-                "<NewEnabled>1</NewEnabled>",
-                "<NewPortMappingDescription>AudioBookP2P</NewPortMappingDescription>",
-                "<NewLeaseDuration>3600</NewLeaseDuration>",
-                "</u:AddPortMapping>",
-                "</s:Body></s:Envelope>"
-            ),
-            st = service_type,
-            port = port,
-            proto = proto,
-            ip = local_ip
-        );
-        let soap_action = format!("\"{}#AddPortMapping\"", service_type);
-        match client
-            .post(control_url.clone())
-            .header("Content-Type", "text/xml; charset=\"utf-8\"")
-            .header("SOAPAction", soap_action)
-            .body(body)
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                tracing::info!("[UPnP] Mapped {} {}:{} via {}", proto, local_ip, port, service_type);
-                ok_any = true;
-            }
-            Ok(resp) => {
-                let code = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
-                tracing::warn!("[UPnP] AddPortMapping {} failed ({}): {}", proto, code, &txt[..txt.len().min(200)]);
-            }
-            Err(e) => {
-                tracing::warn!("[UPnP] AddPortMapping {} error: {}", proto, e);
-            }
-        }
-    }
-    ok_any
-}
-
-fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let start = xml.find(&open)? + open.len();
-    let end = xml[start..].find(&close)?;
-    Some(xml[start..start + end].trim().to_string())
 }

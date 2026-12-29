@@ -1,6 +1,6 @@
 [package]
 name = "audiobook_player"
-version = "0.1.0"
+version = "0.1.8"
 edition = "2021"
 
 [lib]
@@ -35,9 +35,12 @@ serde_json = "1.0"
 memmap2 = "0.9"
 hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
-librqbit = { version = "8.1", default-features = false, features = ["rust-tls"] }
+librqbit = { path = "vendor/librqbit", default-features = false, features = ["rust-tls"] }
+anyhow = "1"
+url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 tracing = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { version = "1.19", default-features = false, features = ["compat-1-2", "std", "backend-android-activity-06", "renderer-software"] }
@@ -81,14 +84,20 @@ opt-level = 3
 [package.metadata.android]
 package = "com.audiobook.p2pplayer"
 apk_name = "AudioBookP2P"
-target_sdk_version = 34
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
 min_sdk_version = 26
+target_sdk_version = 34
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.FOREGROUND_SERVICE"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.MANAGE_EXTERNAL_STORAGE"
@@ -99,11 +108,8 @@ name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
 
-[package.metadata.android.signing.release]
-path = "audiobook-release.keystore"
-keystore_password = "audiobook_release_key"
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_WIFI_STATE"
 
 [package.metadata.android.activity_attributes]
 "android:exported" = "true"
-[patch.crates-io]
-librqbit-sha1-wrapper = { path = "vendor/librqbit-sha1-wrapper" }

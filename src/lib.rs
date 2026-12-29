@@ -1,10 +1,13 @@
 pub mod android_media;
 pub mod audio;
 pub mod catalog;
+pub mod covers;
 pub mod drivers;
 pub mod loudnorm;
+pub mod net_probe;
 pub mod opus_meta;
 pub mod p2p;
+pub mod p2p_engine;
 pub mod scanner;
 pub mod storage;
 pub mod timestretch;
@@ -40,6 +43,12 @@ fn format_hm(ms: u64) -> String {
     let m = total_min % 60;
     format!("{}ч {:02}м", h, m)
 }
+fn format_hm_colon(ms: u64) -> String {
+    let total_min = ms / 60_000;
+    let h = total_min / 60;
+    let m = total_min % 60;
+    format!("{}:{:02}", h, m)
+}
 fn format_ms_short(ms: u64) -> String {
     let total_sec = ms / 1000;
     let h = total_sec / 3600;
@@ -64,14 +73,15 @@ fn sync_progress_ui(u: &AppWindow, b: &BookEntry, pos: u64) {
     let tot = b.total_duration_ms;
     let scaled_pos = scale_ms_by_speed(pos, spd);
     let scaled_tot = scale_ms_by_speed(tot, spd);
-    u.set_elapsed_text(SharedString::from(format_hms(scaled_pos)));
-    u.set_total_text(SharedString::from(format_hms(scaled_tot)));
+    u.set_elapsed_text(SharedString::from(format_hm_colon(scaled_pos)));
+    u.set_total_text(SharedString::from(format_hm_colon(scaled_tot)));
     let pct = if tot > 0 { ((pos.min(tot) as f64 / tot as f64) * 100.0).round() as u32 } else { 0 };
     let rem = tot.saturating_sub(pos);
     let scaled_rem = scale_ms_by_speed(rem, spd);
-    u.set_book_stats_text(SharedString::from(format!("{}% • Осталось {}", pct, format_hm(scaled_rem))));
+    u.set_book_stats_text(SharedString::from(format!("{}% · ост. {}", pct, format_hm(scaled_rem))));
     if tot > 0 { u.set_progress((pos as f32 / tot as f32).clamp(0.0, 1.0)); }
-    let (_, cs, ce) = chapter_bounds(b, pos);
+    let (ch_idx, cs, ce) = chapter_bounds(b, pos);
+    u.set_active_chapter_index(ch_idx as i32);
     let cdur = ce.saturating_sub(cs);
     let cel = pos.saturating_sub(cs).min(cdur);
     u.set_chapter_elapsed_text(SharedString::from(format_ms_short(scale_ms_by_speed(cel, spd))));
@@ -92,13 +102,71 @@ fn classify_book(b: &BookEntry, entry: Option<&BookProgress>) -> (BookStatusKind
     }
 }
 
+fn set_player_book_cover(ui: &AppWindow, book: Option<&BookEntry>) {
+    if let Some(img) = book.and_then(|b| crate::covers::load_slint_cover(b, 280)) {
+        ui.set_current_book_cover(img);
+        ui.set_current_book_has_cover(true);
+    } else {
+        ui.set_current_book_cover(slint::Image::default());
+        ui.set_current_book_has_cover(false);
+    }
+}
+
+fn book_group_folder(root_dir: &Path, b: &BookEntry) -> Option<String> {
+    let root_norm = root_dir.to_string_lossy().replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
+    let dir_norm = b.dir_path.replace('\\', "/");
+    let rel = dir_norm
+        .strip_prefix(root_trimmed)
+        .map(|s| s.trim_start_matches('/'))
+        .unwrap_or("");
+    let mut parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.first().map(|p| p.eq_ignore_ascii_case("P2P_Downloads")).unwrap_or(false) {
+        parts.remove(0);
+    }
+    if parts.len() >= 2 {
+        Some(parts[0].to_string())
+    } else {
+        None
+    }
+}
+
+fn format_ru_books_count(n: usize) -> String {
+    let m100 = n % 100;
+    let m10 = n % 10;
+    let word = if (11..=14).contains(&m100) {
+        "книг"
+    } else if m10 == 1 {
+        "книга"
+    } else if (2..=4).contains(&m10) {
+        "книги"
+    } else {
+        "книг"
+    };
+    format!("{} {}", n, word)
+}
+
+enum LibraryRow {
+    Book { book_idx: u32, indent: i32 },
+    Group {
+        key: String,
+        title: String,
+        author: String,
+        meta_text: String,
+        cover_book_idx: u32,
+        expanded: bool,
+    },
+}
+
 struct LazyBookModel {
     books: RefCell<Vec<BookEntry>>,
     books_dir: RefCell<PathBuf>,
     progress_map: RefCell<std::collections::HashMap<String, BookProgress>>,
-    filtered_indices: RefCell<Vec<u32>>,
+    rows: RefCell<Vec<LibraryRow>>,
+    expanded_groups: RefCell<std::collections::HashSet<String>>,
     last_query: RefCell<String>,
     subtab: RefCell<i32>,
+    cover_cache: RefCell<crate::covers::CoverCache>,
     notify: ModelNotify,
 }
 
@@ -109,9 +177,11 @@ impl LazyBookModel {
             books: RefCell::new(books),
             books_dir: RefCell::new(dir),
             progress_map: RefCell::new(prog.books.into_iter().collect()),
-            filtered_indices: RefCell::new(Vec::new()),
+            rows: RefCell::new(Vec::new()),
+            expanded_groups: RefCell::new(std::collections::HashSet::new()),
             last_query: RefCell::new(String::new()),
             subtab: RefCell::new(0),
+            cover_cache: RefCell::new(crate::covers::CoverCache::new()),
             notify: ModelNotify::default(),
         };
         m.rebuild_filtered();
@@ -123,6 +193,7 @@ impl LazyBookModel {
         self.rebuild_filtered()
     }
     fn reload(&self, books: Vec<BookEntry>, dir: &Path) -> (i32, i32, i32) {
+        self.cover_cache.borrow_mut().clear();
         *self.books.borrow_mut() = books;
         self.reload_progress(dir)
     }
@@ -136,6 +207,15 @@ impl LazyBookModel {
     fn set_subtab(&self, tab: i32) -> (i32, i32, i32) {
         *self.subtab.borrow_mut() = tab;
         self.rebuild_filtered()
+    }
+    fn toggle_group(&self, key: &str) {
+        {
+            let mut exp = self.expanded_groups.borrow_mut();
+            if !exp.remove(key) {
+                exp.insert(key.to_string());
+            }
+        }
+        let _ = self.rebuild_filtered();
     }
     fn rebuild_filtered(&self) -> (i32, i32, i32) {
         let books = self.books.borrow();
@@ -153,18 +233,102 @@ impl LazyBookModel {
             }
         }
         let target_kind = match tab { 1 => BookStatusKind::Listening, 2 => BookStatusKind::Finished, _ => BookStatusKind::New };
-        let mut matched: Vec<(u32, u64)> = Vec::new();
+        let mut matched: Vec<(u32, u64, Option<String>)> = Vec::new();
         for (idx, b) in books.iter().enumerate() {
             let (kind, _, upd) = classify_book(b, pmap.get(&book_rel_key(&dir, b)));
             if kind != target_kind { continue; }
+            let grp = book_group_folder(&dir, b);
             if !terms.is_empty() {
-                let hay = normalize_search_text(&format!("{} {} {} {}", b.title, b.author, b.narrator, b.series.as_deref().unwrap_or("")));
+                let hay = normalize_search_text(&format!(
+                    "{} {} {} {} {}",
+                    b.title,
+                    b.author,
+                    b.narrator,
+                    b.series.as_deref().unwrap_or(""),
+                    grp.as_deref().unwrap_or("")
+                ));
                 if !terms.iter().all(|t| hay.contains(t)) { continue; }
             }
-            matched.push((idx as u32, upd));
+            matched.push((idx as u32, upd, grp));
         }
         if target_kind != BookStatusKind::New { matched.sort_by(|a, b| b.1.cmp(&a.1)); }
-        *self.filtered_indices.borrow_mut() = matched.into_iter().map(|(i, _)| i).collect();
+
+        let mut group_members: std::collections::HashMap<String, Vec<u32>> = std::collections::HashMap::new();
+        for (idx, _, grp) in &matched {
+            if let Some(ref gk) = grp {
+                group_members.entry(gk.clone()).or_default().push(*idx);
+            }
+        }
+
+        let expanded_set = self.expanded_groups.borrow();
+        let mut emitted_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out_rows: Vec<LibraryRow> = Vec::with_capacity(matched.len());
+
+        for (idx, _, grp) in matched {
+            if let Some(gk) = grp {
+                if let Some(members) = group_members.get(&gk) {
+                    if members.len() >= 2 {
+                        if emitted_groups.insert(gk.clone()) {
+                            let is_expanded = !terms.is_empty() || expanded_set.contains(&gk);
+                            let mut total_dur_ms = 0u64;
+                            let mut total_bytes = 0u64;
+                            let mut first_author: Option<&str> = None;
+                            let mut same_author = true;
+                            let mut cover_idx = members[0];
+                            let mut found_cover = false;
+                            for &mi in members {
+                                if let Some(mb) = books.get(mi as usize) {
+                                    let mkey = book_rel_key(&dir, mb);
+                                    let mspd = pmap.get(&mkey).map(|e| e.speed).filter(|&sp| sp > 0.1).unwrap_or(1.0);
+                                    total_dur_ms += scale_ms_by_speed(mb.total_duration_ms, mspd);
+                                    total_bytes += mb.tracks.iter().map(|t| t.size_bytes).sum::<u64>();
+                                    if !found_cover && mb.cover_path.is_some() {
+                                        cover_idx = mi;
+                                        found_cover = true;
+                                    }
+                                    if !mb.author.is_empty() && mb.author != "Неизвестный автор" {
+                                        match first_author {
+                                            None => first_author = Some(mb.author.as_str()),
+                                            Some(fa) if fa != mb.author => same_author = false,
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                            let group_author = if same_author {
+                                first_author.unwrap_or("Сборник").to_string()
+                            } else {
+                                "Сборник (несколько авторов)".to_string()
+                            };
+                            let total_mb = (total_bytes / (1024 * 1024)).max(1);
+                            let meta_text = format!(
+                                "{} • {} • {} МБ",
+                                format_ru_books_count(members.len()),
+                                format_hm(total_dur_ms),
+                                total_mb
+                            );
+                            out_rows.push(LibraryRow::Group {
+                                key: gk.clone(),
+                                title: gk,
+                                author: group_author,
+                                meta_text,
+                                cover_book_idx: cover_idx,
+                                expanded: is_expanded,
+                            });
+                            if is_expanded {
+                                for &mi in members {
+                                    out_rows.push(LibraryRow::Book { book_idx: mi, indent: 1 });
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            out_rows.push(LibraryRow::Book { book_idx: idx, indent: 0 });
+        }
+
+        *self.rows.borrow_mut() = out_rows;
         self.notify.reset();
         (c_new, c_lis, c_fin)
     }
@@ -172,33 +336,68 @@ impl LazyBookModel {
 
 impl Model for LazyBookModel {
     type Data = UiBookItem;
-    fn row_count(&self) -> usize { self.filtered_indices.borrow().len() }
+    fn row_count(&self) -> usize { self.rows.borrow().len() }
     fn row_data(&self, row: usize) -> Option<Self::Data> {
-        let idx = *self.filtered_indices.borrow().get(row)? as usize;
+        let rows = self.rows.borrow();
+        let item = rows.get(row)?;
         let books = self.books.borrow();
-        let dir = self.books_dir.borrow();
-        let pmap = self.progress_map.borrow();
-        let b = books.get(idx)?;
-        let key = book_rel_key(&dir, b);
-        let (kind, prog_ratio, _) = classify_book(b, pmap.get(&key));
-        let (status_text, is_finished) = match kind {
-            BookStatusKind::Finished => ("✓ Прослушано".to_string(), true),
-            BookStatusKind::Listening => (format!("{}%", (prog_ratio * 100.0).round() as i32), false),
-            BookStatusKind::New => (String::new(), false),
-        };
-        let size_mb = (b.tracks.iter().map(|t| t.size_bytes).sum::<u64>() / (1024 * 1024)).max(1);
-        let card_spd = pmap.get(&key).map(|e| e.speed).filter(|&sp| sp > 0.1).unwrap_or(1.0);
-        let meta = format!("{} • {} МБ • Гл: {}", format_hm(scale_ms_by_speed(b.total_duration_ms, card_spd)), size_mb, b.chapters.len());
-        Some(UiBookItem {
-            id: b.id as i32,
-            title: SharedString::from(&b.title),
-            author: SharedString::from(&b.author),
-            narrator: SharedString::from(&b.narrator),
-            meta_text: SharedString::from(meta),
-            progress: prog_ratio,
-            status_text: SharedString::from(status_text),
-            is_finished,
-        })
+        match item {
+            LibraryRow::Group { key, title, author, meta_text, cover_book_idx, expanded } => {
+                let thumb = books.get(*cover_book_idx as usize).and_then(|b| self.cover_cache.borrow_mut().get_thumb(b));
+                let has_cover = thumb.is_some();
+                let cover = thumb.unwrap_or_default();
+                Some(UiBookItem {
+                    id: -1,
+                    title: SharedString::from(title.as_str()),
+                    author: SharedString::from(author.as_str()),
+                    narrator: SharedString::default(),
+                    meta_text: SharedString::from(meta_text.as_str()),
+                    progress: 0.0,
+                    status_text: SharedString::default(),
+                    is_finished: false,
+                    cover,
+                    has_cover,
+                    is_group: true,
+                    group_key: SharedString::from(key.as_str()),
+                    is_expanded: *expanded,
+                    indent_level: 0,
+                })
+            }
+            LibraryRow::Book { book_idx, indent } => {
+                let dir = self.books_dir.borrow();
+                let pmap = self.progress_map.borrow();
+                let b = books.get(*book_idx as usize)?;
+                let key = book_rel_key(&dir, b);
+                let (kind, prog_ratio, _) = classify_book(b, pmap.get(&key));
+                let (status_text, is_finished) = match kind {
+                    BookStatusKind::Finished => ("Прослушано".to_string(), true),
+                    BookStatusKind::Listening => (format!("{}%", (prog_ratio * 100.0).round() as i32), false),
+                    BookStatusKind::New => (String::new(), false),
+                };
+                let size_mb = (b.tracks.iter().map(|t| t.size_bytes).sum::<u64>() / (1024 * 1024)).max(1);
+                let card_spd = pmap.get(&key).map(|e| e.speed).filter(|&sp| sp > 0.1).unwrap_or(1.0);
+                let meta = format!("{} • {} МБ • Гл: {}", format_hm(scale_ms_by_speed(b.total_duration_ms, card_spd)), size_mb, b.chapters.len());
+                let thumb = self.cover_cache.borrow_mut().get_thumb(b);
+                let has_cover = thumb.is_some();
+                let cover = thumb.unwrap_or_default();
+                Some(UiBookItem {
+                    id: b.id as i32,
+                    title: SharedString::from(&b.title),
+                    author: SharedString::from(&b.author),
+                    narrator: SharedString::from(&b.narrator),
+                    meta_text: SharedString::from(meta),
+                    progress: prog_ratio,
+                    status_text: SharedString::from(status_text),
+                    is_finished,
+                    cover,
+                    has_cover,
+                    is_group: false,
+                    group_key: SharedString::default(),
+                    is_expanded: false,
+                    indent_level: *indent,
+                })
+            }
+        }
     }
     fn model_tracker(&self) -> &dyn ModelTracker { &self.notify }
     fn as_any(&self) -> &dyn Any { self }
@@ -206,10 +405,22 @@ impl Model for LazyBookModel {
 
 fn format_p2p_ui_state(st: Option<&crate::p2p::TorrentStatusInfo>) -> (i32, f32, String, &'static str) {
     match st {
-        None => (0, 0.0, String::new(), "⬇ Скачать"),
+        None => (0, 0.0, String::new(), "Скачать"),
         Some(st) => match st.state {
-            P2pItemState::Queued => (1, 0.0, "Поиск пиров в DHT...".to_string(), "⏸ Пауза"),
+            P2pItemState::Queued => (1, 0.0, "В очереди...".to_string(), "Пауза"),
+            P2pItemState::ResolvingMetadata => (1, 0.0, "Получение метаданных...".to_string(), "Пауза"),
+            P2pItemState::Checking => (1, st.progress, "Проверка файлов...".to_string(), "Пауза"),
             P2pItemState::Downloading => {
+                if st.peers_connected == 0 && st.download_speed_bps == 0 {
+                    let msg = if st.peers_connecting > 0 {
+                        format!("Подключение к пирам ({})...", st.peers_connecting)
+                    } else if st.peers_seen > 0 {
+                        format!("Поиск рабочих пиров (найдено {})...", st.peers_seen)
+                    } else {
+                        "Поиск пиров...".to_string()
+                    };
+                    return (1, st.progress, msg, "Пауза");
+                }
                 let pct = (st.progress * 100.0).round() as i32;
                 let spd_str = if st.download_speed_bps >= 1_048_576 {
                     format!("{:.1} МБ/с", st.download_speed_bps as f64 / 1_048_576.0)
@@ -220,30 +431,30 @@ fn format_p2p_ui_state(st: Option<&crate::p2p::TorrentStatusInfo>) -> (i32, f32,
                     1,
                     st.progress,
                     format!("Загрузка {}% • {} • Пиры: {}", pct, spd_str, st.peers_connected),
-                    "⏸ Пауза",
+                    "Пауза",
                 )
             }
             P2pItemState::Paused => {
                 let pct = (st.progress * 100.0).round() as i32;
-                (2, st.progress, format!("Пауза ({}%)", pct), "▶ Продолжить")
+                (2, st.progress, format!("Пауза ({}%)", pct), "Продолжить")
             }
             P2pItemState::Seeding => {
                 let ul_mb = st.upload_speed_bps as f64 / 1_048_576.0;
                 (
                     3,
                     1.0,
-                    format!("✓ Скачано • Раздача {:.1} МБ/с (пиры: {})", ul_mb, st.peers_connected),
-                    "⏸ Стоп",
+                    format!("Скачано • Раздача {:.1} МБ/с (пиры: {})", ul_mb, st.peers_connected),
+                    "Стоп",
                 )
             }
-            P2pItemState::Error(ref err) => (4, st.progress, format!("Ошибка: {}", err), "↻ Повтор"),
+            P2pItemState::Error(ref err) => (4, st.progress, format!("Ошибка: {}", err), "Повтор"),
         },
     }
 }
 
 fn format_catalog_meta(book: &crate::catalog::CatalogBookView) -> String {
     format!(
-        "{} • {} • {} {}кбит • Сиды: {} • ★{}",
+        "{} • {} • {} {}кбит • Сиды: {} • Рейтинг {}",
         format_catalog_duration(book.duration_sec),
         format_catalog_size(book.size_bytes),
         codec_label(book.codec),
@@ -336,9 +547,88 @@ impl LazyCatalogModel {
         self.catalog.borrow().as_ref()?.get_book(idx)
     }
 
+    fn find_book_by_prefix3(&self, prefix: [u8; 3], folder_base: &str) -> Option<crate::catalog::CatalogBookView> {
+        let cat_guard = self.catalog.borrow();
+        let cat = cat_guard.as_ref()?;
+        let norm_folder = normalize_search_text(folder_base);
+        let mut fallback: Option<crate::catalog::CatalogBookView> = None;
+        for (h, &idx) in self.hash_to_index.borrow().iter() {
+            if h[0..3] == prefix {
+                if let Some(view) = cat.get_book(idx) {
+                    if !norm_folder.is_empty() && normalize_search_text(&view.title) == norm_folder {
+                        return Some(view);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(view);
+                    }
+                }
+            }
+        }
+        fallback
+    }
+
     fn tick_refresh(&self) {
         self.notify.reset();
     }
+}
+
+fn extract_p2p_folder_prefix(dir_path: &str) -> Option<([u8; 3], String)> {
+    let norm = dir_path.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+    let p2p_pos = parts.iter().position(|p| p.eq_ignore_ascii_case("P2P_Downloads"))?;
+    let folder_name = *parts.get(p2p_pos + 1)?;
+    if let Some(hex_part) = folder_name.strip_prefix("book_") {
+        if hex_part.len() == 6 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+            let bytes = hex::decode(hex_part).ok()?;
+            let mut p = [0u8; 3];
+            p.copy_from_slice(&bytes[..3]);
+            return Some((p, String::new()));
+        }
+    }
+    let open = folder_name.rfind('[')?;
+    let close = folder_name.rfind(']')?;
+    if close > open + 1 && close + 1 == folder_name.len() {
+        let hex_part = &folder_name[open + 1..close];
+        if hex_part.len() == 6 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+            let bytes = hex::decode(hex_part).ok()?;
+            let mut p = [0u8; 3];
+            p.copy_from_slice(&bytes[..3]);
+            let base = folder_name[..open].trim().to_string();
+            return Some((p, base));
+        }
+    }
+    None
+}
+
+fn enrich_books_from_catalog(books: &mut [BookEntry], cm: &LazyCatalogModel) -> bool {
+    let mut changed = false;
+    for b in books.iter_mut() {
+        let matched = b.infohash
+            .and_then(|ih| cm.get_book_by_hash(&ih))
+            .or_else(|| {
+                extract_p2p_folder_prefix(&b.dir_path)
+                    .and_then(|(pref, base)| cm.find_book_by_prefix3(pref, &base))
+            });
+        if let Some(cbook) = matched {
+            if b.infohash != Some(cbook.info_hash) {
+                b.infohash = Some(cbook.info_hash);
+                changed = true;
+            }
+            if !cbook.author.trim().is_empty() && b.author != cbook.author {
+                b.author = cbook.author;
+                changed = true;
+            }
+            if !cbook.title.trim().is_empty() && b.title != cbook.title {
+                b.title = cbook.title;
+                changed = true;
+            }
+            if !cbook.reader.trim().is_empty() && b.narrator != cbook.reader {
+                b.narrator = cbook.reader;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 impl Model for LazyCatalogModel {
@@ -402,7 +692,10 @@ impl LazyDownloadsModel {
         let mut list = self.p2p.all_statuses();
         list.sort_by(|a, b| {
             let rank = |s: &P2pItemState| match s {
-                P2pItemState::Downloading | P2pItemState::Queued => 0u8,
+                P2pItemState::Downloading
+                | P2pItemState::ResolvingMetadata
+                | P2pItemState::Checking
+                | P2pItemState::Queued => 0u8,
                 P2pItemState::Paused | P2pItemState::Error(_) => 1u8,
                 P2pItemState::Seeding => 2u8,
             };
@@ -666,9 +959,14 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     }
     ui.set_books(ModelRc::from(bm.clone()));
 
-    let p2p_downloads = active_dir.borrow().join("P2P_Downloads");
-    let p2p_state_dir = data_dir.join("p2p_state");
-    let p2p = Arc::new(P2pManager::start(p2p_downloads, p2p_state_dir));
+    static GLOBAL_P2P: std::sync::OnceLock<Arc<P2pManager>> = std::sync::OnceLock::new();
+    let p2p = GLOBAL_P2P
+        .get_or_init(|| {
+            let p2p_downloads = active_dir.borrow().join("P2P_Downloads");
+            let p2p_state_dir = data_dir.join("p2p_state");
+            Arc::new(P2pManager::start(p2p_downloads, p2p_state_dir))
+        })
+        .clone();
 
     let init_cat_source = find_default_catalog_file(&[active_dir.borrow().clone(), data_dir.clone()]);
     let expected_pk = default_publisher_pubkey();
@@ -687,12 +985,28 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         ui.set_catalog_status_text(SharedString::from("Каталог catalog.abidx.zst не найден"));
     }
     let cm = Rc::new(LazyCatalogModel::new(init_cat, p2p.clone()));
+    {
+        let mut b_vec = bm.books.borrow().clone();
+        if enrich_books_from_catalog(&mut b_vec, &cm) {
+            let dir_now = active_dir.borrow().clone();
+            let mut cache = load_library(&lib_p).unwrap_or_default();
+            cache.books = b_vec.clone();
+            let _ = save_library(&lib_p, &cache);
+            let (cn, cl, cf) = bm.reload(b_vec, &dir_now);
+            ui.set_count_new(cn);
+            ui.set_count_listening(cl);
+            ui.set_count_finished(cf);
+        }
+    }
     ui.set_catalog_books(ModelRc::from(cm.clone()));
     let dm = Rc::new(LazyDownloadsModel::new(p2p.clone(), cm.clone()));
     ui.set_downloads_count(dm.refresh());
     ui.set_download_books(ModelRc::from(dm.clone()));
 
-    let eng = Rc::new(AudioEngine::new(active_dir.borrow().clone()));
+    static GLOBAL_ENG: std::sync::OnceLock<Arc<AudioEngine>> = std::sync::OnceLock::new();
+    let eng = GLOBAL_ENG
+        .get_or_init(|| Arc::new(AudioEngine::new(active_dir.borrow().clone())))
+        .clone();
     let ab: Rc<RefCell<Option<BookEntry>>> = Rc::new(RefCell::new(None));
     let lci = Rc::new(RefCell::new(usize::MAX));
     let (scan_tx, scan_rx) = std::sync::mpsc::channel::<(PathBuf, crate::storage::LibraryCache, bool)>();
@@ -707,22 +1021,48 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
 
     {
         let dir_now = active_dir.borrow().clone();
-        let prog = load_library_progress(&dir_now);
-        if let Some(last_key) = prog.last_book.as_deref() {
-            let found = bm.books.borrow().iter().find(|b| book_rel_key(&dir_now, b) == last_key).cloned();
-            if let Some(b) = found {
-                let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|e| resolve_book_resume(&b, e)).unwrap_or((0, 0, 1.0));
+        let (active_book_id, active_pos_ms, active_speed, already_playing) = {
+            let snap = eng.state.lock().unwrap();
+            (
+                snap.book_id,
+                eng.position_ms.load(std::sync::atomic::Ordering::Relaxed),
+                snap.speed,
+                eng.is_playing.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        };
+        if active_book_id != 0 {
+            if let Some(b) = bm.books.borrow().iter().find(|b| b.id == active_book_id).cloned() {
                 ui.set_current_book_title(SharedString::from(&b.title));
                 ui.set_current_book_author(SharedString::from(&b.author));
-                ui.set_playback_speed(spd);
-                sync_progress_ui(&ui, &b, pos_ms);
-                let (idx, _, _) = chapter_bounds(&b, pos_ms);
+                set_player_book_cover(&ui, Some(&b));
+                ui.set_playback_speed(active_speed);
+                ui.set_is_playing(already_playing);
+                sync_progress_ui(&ui, &b, active_pos_ms);
+                let (idx, _, _) = chapter_bounds(&b, active_pos_ms);
                 if let Some(ch) = b.chapters.get(idx) { ui.set_current_chapter_title(SharedString::from(&ch.title)); }
-                ui.set_chapters(to_ui_chapters(&b, pos_ms, spd));
+                ui.set_chapters(to_ui_chapters(&b, active_pos_ms, active_speed));
                 ui.set_active_tab(1);
-                *ab.borrow_mut() = Some(b.clone());
-                eng.send(AudioCmd::SetSpeed(spd));
-                eng.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
+                *ab.borrow_mut() = Some(b);
+            }
+        } else {
+            let prog = load_library_progress(&dir_now);
+            if let Some(last_key) = prog.last_book.as_deref() {
+                let found = bm.books.borrow().iter().find(|b| book_rel_key(&dir_now, b) == last_key).cloned();
+                if let Some(b) = found {
+                    let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|e| resolve_book_resume(&b, e)).unwrap_or((0, 0, 1.0));
+                    ui.set_current_book_title(SharedString::from(&b.title));
+                    ui.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&ui, Some(&b));
+                    ui.set_playback_speed(spd);
+                    sync_progress_ui(&ui, &b, pos_ms);
+                    let (idx, _, _) = chapter_bounds(&b, pos_ms);
+                    if let Some(ch) = b.chapters.get(idx) { ui.set_current_chapter_title(SharedString::from(&ch.title)); }
+                    ui.set_chapters(to_ui_chapters(&b, pos_ms, spd));
+                    ui.set_active_tab(1);
+                    *ab.borrow_mut() = Some(b.clone());
+                    eng.send(AudioCmd::SetSpeed(spd));
+                    eng.send(AudioCmd::LoadBook { book: b, track_idx: tr_idx, pos_ms, auto_play: false });
+                }
             }
         }
     }
@@ -752,6 +1092,12 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         });
     }
     {
+        let m = bm.clone();
+        ui.on_toggle_book_group(move |group_key| {
+            m.toggle_group(group_key.as_str());
+        });
+    }
+    {
         let (uw, m, e, a, c, ad) = (ui.as_weak(), bm.clone(), eng.clone(), ab.clone(), lci.clone(), active_dir.clone());
         ui.on_select_book(move |id| {
             if let Some(b) = m.find_book(id) {
@@ -760,8 +1106,9 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 let prog = load_library_progress(&dir_now);
                 let (tr_idx, pos_ms, spd) = prog.books.get(&key).map(|ent| resolve_book_resume(&b, ent)).unwrap_or((0, 0, 1.0));
                 if let Some(u) = uw.upgrade() {
+                    u.set_show_chapters_dropdown(false);
                     u.set_current_book_title(SharedString::from(&b.title));
-                    u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     u.set_playback_speed(spd);
                     sync_progress_ui(&u, &b, pos_ms);
                     let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);
@@ -778,6 +1125,26 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     }
     { let e = eng.clone(); ui.on_toggle_play(move || e.send(AudioCmd::TogglePlay)); }
     { let e = eng.clone(); ui.on_skip_delta(move |ms| e.send(AudioCmd::SkipDeltaMs(ms as i64))); }
+    {
+        let (uw, a) = (ui.as_weak(), ab.clone());
+        ui.on_preview_seek_ratio(move |r| {
+            if let Some(b) = a.borrow().as_ref() {
+                let pos = ((b.total_duration_ms as f64) * (r.clamp(0.0, 1.0) as f64)) as u64;
+                if let Some(u) = uw.upgrade() { sync_progress_ui(&u, b, pos); }
+            }
+        });
+    }
+    {
+        let (uw, e, a) = (ui.as_weak(), eng.clone(), ab.clone());
+        ui.on_preview_chapter_ratio(move |r| {
+            if let Some(b) = a.borrow().as_ref() {
+                let cur = e.position_ms.load(std::sync::atomic::Ordering::Relaxed);
+                let (_, cs, ce) = chapter_bounds(b, cur);
+                let pos = cs + (((ce.saturating_sub(cs)) as f64) * (r.clamp(0.0, 1.0) as f64)) as u64;
+                if let Some(u) = uw.upgrade() { sync_progress_ui(&u, b, pos); }
+            }
+        });
+    }
     { let (e, a) = (eng.clone(), ab.clone()); ui.on_seek_ratio(move |r| if let Some(b) = a.borrow().as_ref() { e.send(AudioCmd::SeekMs(((b.total_duration_ms as f64) * (r.clamp(0.0, 1.0) as f64)) as u64)); }); }
     { let (e, a) = (eng.clone(), ab.clone()); ui.on_seek_chapter_ratio(move |r| if let Some(b) = a.borrow().as_ref() { let pos = e.position_ms.load(std::sync::atomic::Ordering::Relaxed); let (_, cs, ce) = chapter_bounds(b, pos); e.send(AudioCmd::SeekMs(cs + (((ce.saturating_sub(cs)) as f64) * (r.clamp(0.0, 1.0) as f64)) as u64)); }); }
     { let (e, a) = (eng.clone(), ab.clone()); ui.on_prev_chapter(move || if let Some(b) = a.borrow().as_ref() { let pos = e.position_ms.load(std::sync::atomic::Ordering::Relaxed); let (idx, cs, _) = chapter_bounds(b, pos); e.send(AudioCmd::SeekMs(if pos.saturating_sub(cs) > 4000 || idx == 0 { cs } else { b.chapters[idx - 1].start_ms })); }); }
@@ -894,6 +1261,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             let st = p2p_c.get_status(&book.info_hash);
             let (p2p_state, _, status_text, action_label) = format_p2p_ui_state(st.as_ref());
             if let Some(u) = uw.upgrade() {
+                u.set_dialog_confirm_delete(false);
                 u.set_dialog_source(0);
                 u.set_dialog_catalog_index(idx);
                 u.set_dialog_book_id(-1);
@@ -936,6 +1304,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 (-1, t, String::new(), String::new(), m, String::new())
             };
             if let Some(u) = uw.upgrade() {
+                u.set_dialog_confirm_delete(false);
                 u.set_dialog_source(1);
                 u.set_dialog_catalog_index(cat_idx);
                 u.set_dialog_book_id(-1);
@@ -963,7 +1332,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             let (kind, prog_ratio, _) = classify_book(&b, prog.books.get(&key));
             let is_finished = kind == BookStatusKind::Finished;
             let status_text = match kind {
-                BookStatusKind::Finished => "✓ Прослушано".to_string(),
+                BookStatusKind::Finished => "Прослушано".to_string(),
                 BookStatusKind::Listening => format!("Прослушано {}%", (prog_ratio * 100.0).round() as i32),
                 BookStatusKind::New => "Не начата".to_string(),
             };
@@ -979,6 +1348,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 .map(|cb| cb.description)
                 .unwrap_or_default();
             if let Some(u) = uw.upgrade() {
+                u.set_dialog_confirm_delete(false);
                 u.set_dialog_source(2);
                 u.set_dialog_catalog_index(-1);
                 u.set_dialog_book_id(book_id);
@@ -989,7 +1359,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 u.set_dialog_meta(SharedString::from(meta));
                 u.set_dialog_description(SharedString::from(desc));
                 u.set_dialog_status(SharedString::from(status_text));
-                u.set_dialog_action_label(SharedString::from("▶ Слушать"));
+                u.set_dialog_action_label(SharedString::from("Слушать"));
                 u.set_dialog_p2p_state(0);
                 u.set_dialog_is_finished(is_finished);
                 u.set_show_book_dialog(true);
@@ -1027,6 +1397,64 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 u.set_count_listening(cl);
                 u.set_count_finished(cf);
             }
+        });
+    }
+    {
+        let (uw, bm_c, ad, lp, stx, e, a, c) = (
+            ui.as_weak(), bm.clone(), active_dir.clone(), lib_p.clone(), scan_tx.clone(), eng.clone(), ab.clone(), lci.clone(),
+        );
+        ui.on_delete_library_book(move |book_id| {
+            let Some(b) = bm_c.find_book(book_id) else { return; };
+            let is_current = a.borrow().as_ref().map(|cur| cur.id == b.id).unwrap_or(false);
+            if is_current {
+                if e.is_playing.load(std::sync::atomic::Ordering::Relaxed) {
+                    e.send(AudioCmd::TogglePlay);
+                }
+                *a.borrow_mut() = None;
+                *c.borrow_mut() = usize::MAX;
+                if let Some(u) = uw.upgrade() {
+                    u.set_current_book_title(SharedString::from("Выберите книгу"));
+                    u.set_current_book_author(SharedString::from(""));
+                    u.set_current_chapter_title(SharedString::from(""));
+                    u.set_active_chapter_index(0);
+                    u.set_show_chapters_dropdown(false);
+                    set_player_book_cover(&u, None);
+                    u.set_progress(0.0);
+                    u.set_chapter_progress(0.0);
+                    u.set_elapsed_text(SharedString::from("0:00"));
+                    u.set_total_text(SharedString::from("0:00"));
+                    u.set_book_stats_text(SharedString::from("0%"));
+                    u.set_chapters(ModelRc::new(VecModel::default()));
+                }
+            }
+            let dir_now = ad.borrow().clone();
+            let book_dir = PathBuf::from(&b.dir_path);
+            for tr in &b.tracks {
+                let _ = std::fs::remove_file(book_dir.join(&tr.file_name));
+            }
+            if let Some(ref cp) = b.cover_path {
+                let _ = std::fs::remove_file(cp);
+            }
+            if book_dir != dir_now && book_dir.starts_with(&dir_now) {
+                let _ = std::fs::remove_dir(&book_dir);
+            }
+            let key = book_rel_key(&dir_now, &b);
+            let mut prog = load_library_progress(&dir_now);
+            prog.books.remove(&key);
+            if prog.last_book.as_deref() == Some(key.as_str()) {
+                prog.last_book = None;
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&prog) {
+                let _ = std::fs::write(progress_file_path(&dir_now), json);
+            }
+            bm_c.books.borrow_mut().retain(|item| item.id != b.id);
+            let (cn, cl, cf) = bm_c.reload_progress(&dir_now);
+            if let Some(u) = uw.upgrade() {
+                u.set_count_new(cn);
+                u.set_count_listening(cl);
+                u.set_count_finished(cf);
+            }
+            spawn_bg_scan(dir_now, lp.clone(), stx.clone(), false);
         });
     }
     {
@@ -1126,7 +1554,8 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             let Some(cbook) = cm_c.get_book(idx) else { return; };
             let ch = ad.borrow().clone();
             let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
+            let mut sc = scan_library_dir(&ch, existing.as_ref());
+            enrich_books_from_catalog(&mut sc.books, &cm_c);
             let _ = save_library(&lp, &sc);
             let (cn, cl, cf) = bm_c.reload(sc.books, &ch);
             if let Some(u) = uw.upgrade() {
@@ -1145,6 +1574,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 if let Some(u) = uw.upgrade() {
                     u.set_current_book_title(SharedString::from(&b.title));
                     u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     sync_progress_ui(&u, &b, 0);
                     u.set_chapters(to_ui_chapters(&b, 0, u.get_playback_speed()));
                     u.set_active_tab(1);
@@ -1167,7 +1597,8 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 .unwrap_or_default();
             let ch = ad.borrow().clone();
             let existing = load_library(&lp);
-            let sc = scan_library_dir(&ch, existing.as_ref());
+            let mut sc = scan_library_dir(&ch, existing.as_ref());
+            enrich_books_from_catalog(&mut sc.books, &cm_c);
             let _ = save_library(&lp, &sc);
             let (cn, cl, cf) = bm_c.reload(sc.books, &ch);
             if let Some(u) = uw.upgrade() {
@@ -1185,6 +1616,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 if let Some(u) = uw.upgrade() {
                     u.set_current_book_title(SharedString::from(&b.title));
                     u.set_current_book_author(SharedString::from(&b.author));
+                    set_player_book_cover(&u, Some(&b));
                     sync_progress_ui(&u, &b, 0);
                     u.set_chapters(to_ui_chapters(&b, 0, u.get_playback_speed()));
                     u.set_active_tab(1);
@@ -1230,8 +1662,18 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Some(u) = uw.upgrade() else { return; };
-        while let Ok((ch, sc, restore)) = scan_rx.try_recv() {
+        while let Ok((ch, mut sc, restore)) = scan_rx.try_recv() {
             if *ad_t.borrow() != ch { continue; }
+            if enrich_books_from_catalog(&mut sc.books, &cm_t) {
+                let _ = save_library(&lp_t, &sc);
+            }
+            if let Some(cur_b) = a.borrow_mut().as_mut() {
+                if let Some(updated) = sc.books.iter().find(|b| b.dir_path == cur_b.dir_path) {
+                    *cur_b = updated.clone();
+                    u.set_current_book_title(SharedString::from(&cur_b.title));
+                    u.set_current_book_author(SharedString::from(&cur_b.author));
+                }
+            }
             let (cn, cl, cf) = bm_t.reload(sc.books, &ch);
             let denied = std::fs::read_dir(&ch).is_err();
             u.set_count_new(cn);
@@ -1246,6 +1688,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                         let (tr_idx, pos_ms, spd) = prog.books.get(last_key).map(|ent| resolve_book_resume(&b, ent)).unwrap_or((0, 0, 1.0));
                         u.set_current_book_title(SharedString::from(&b.title));
                         u.set_current_book_author(SharedString::from(&b.author));
+                        set_player_book_cover(&u, Some(&b));
                         u.set_playback_speed(spd);
                         sync_progress_ui(&u, &b, pos_ms);
                         let (ch_idx, _, _) = chapter_bounds(&b, pos_ms);
@@ -1265,20 +1708,18 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         let srem = e.sleep_remaining_ms.load(std::sync::atomic::Ordering::Relaxed);
         u.set_sleep_timer_mode(sm);
         let stxt = if sm == 0 {
-            "🌙".to_string()
+            String::new()
         } else {
             let total_s = (srem + 999) / 1000;
             let mins = total_s / 60;
             let secs = total_s % 60;
-            if sm == 4 {
-                format!("🌙 {:02}:{:02}", mins, secs)
-            } else {
-                format!("🌙 {:02}:{:02}", mins, secs)
-            }
+            format!("{:02}:{:02}", mins, secs)
         };
         u.set_sleep_timer_text(SharedString::from(stxt));
         if let Some(b) = a.borrow().as_ref() {
-            sync_progress_ui(&u, b, pos);
+            if !u.get_is_seeking() {
+                sync_progress_ui(&u, b, pos);
+            }
             let idx = b.chapters.iter().rposition(|ch| pos >= ch.start_ms).unwrap_or(0);
             if *c.borrow() != idx {
                 *c.borrow_mut() = idx;
@@ -1286,7 +1727,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 u.set_chapters(to_ui_chapters(b, pos, u.get_playback_speed()));
             }
         } else {
-            u.set_elapsed_text(SharedString::from(format_hms(pos)));
+            u.set_elapsed_text(SharedString::from(format_hm_colon(pos)));
         }
 
         let mut tk = p2p_tick.borrow_mut();
@@ -1294,21 +1735,36 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         if *tk % 4 == 0 {
             let on_ac = crate::android_media::is_external_power();
             p2p_t.set_external_power(on_ac);
+            u.set_p2p_on_ac(on_ac);
             let (dl_cnt, seed_cnt, dl_bps, ul_bps) = p2p_t.active_summary();
+            let keep_p2p_fg = dl_cnt > 0 || (on_ac && p2p_t.is_engine_running());
+            crate::android_media::set_p2p_active(keep_p2p_fg);
+            let dht = p2p_t.dht_stats();
+            let dht_label = if dht.good_nodes > 0 {
+                format!("DHT: {}/{} узлов", dht.good_nodes, dht.total_nodes)
+            } else if dht.total_nodes > 0 && dht.outstanding_requests > 0 {
+                format!("DHT: 0/{} (поиск...)", dht.total_nodes)
+            } else if dht.total_nodes > 0 {
+                format!("DHT: 0/{} узлов", dht.total_nodes)
+            } else if dht.outstanding_requests > 0 {
+                format!("DHT: поиск узлов ({})...", dht.outstanding_requests)
+            } else {
+                "DHT: подключение...".to_string()
+            };
             let bat_ok = p2p_t.is_battery_download_allowed();
-            let pwr_icon = if on_ac { "⚡" } else { "🔋" };
             if !on_ac && !bat_ok {
-                u.set_p2p_summary_text(SharedString::from("🔋 От аккумулятора: закачка и раздача остановлены"));
+                u.set_p2p_summary_text(SharedString::from("От аккумулятора: закачка и раздача остановлены"));
             } else if dl_cnt > 0 || seed_cnt > 0 {
                 u.set_p2p_summary_text(SharedString::from(format!(
-                    "{} ⬇ {} ({:.1} МБ/с) • ⬆ {} ({:.1} МБ/с)",
-                    pwr_icon, dl_cnt, dl_bps as f64 / 1_048_576.0,
+                    "{} • Загрузка: {} ({:.1} МБ/с) • Раздача: {} ({:.1} МБ/с)",
+                    dht_label,
+                    dl_cnt, dl_bps as f64 / 1_048_576.0,
                     seed_cnt, ul_bps as f64 / 1_048_576.0
                 )));
             } else if p2p_t.is_engine_running() {
-                u.set_p2p_summary_text(SharedString::from(format!("{} Сеть P2P активна (ожидание...)", pwr_icon)));
+                u.set_p2p_summary_text(SharedString::from(format!("Сеть P2P активна • {}", dht_label)));
             } else {
-                u.set_p2p_summary_text(SharedString::from("⚡ Зарядка подключена • DHT спит (0% CPU)"));
+                u.set_p2p_summary_text(SharedString::from("Зарядка подключена • DHT спит (0% CPU)"));
             }
             if p2p_t.has_any_status() || u.get_downloads_count() > 0 {
                 let dc = dm_t.refresh();

@@ -67,6 +67,7 @@ pub enum AudioCmd {
     SkipDeltaMs(i64),
     SetSpeed(f32),
     SetSleepTimer(u8),
+    ResetSleepTimer,
 }
 
 pub struct PlayerSnapshot {
@@ -217,9 +218,11 @@ fn decoder_loop(
                 *progress_cache = load_library_progress(books_dir);
             }
             AudioCmd::LoadBook { book, track_idx: idx, pos_ms, auto_play } => {
+                is_playing.store(false, Ordering::SeqCst);
                 clear_rb.store(true, Ordering::SeqCst);
                 loudnorm.reset();
                 wsola.reset();
+                *open_track = None;
                 *track_idx = idx.min(book.tracks.len().saturating_sub(1));
                 *track_offset_ms = book.tracks.iter().take(*track_idx).map(|t| t.duration_ms).sum();
                 let cover = crate::opus_meta::extract_book_cover_bytes(&book);
@@ -229,6 +232,7 @@ fn decoder_loop(
                 reported = pos_ms;
                 pos_atomic.store(reported, Ordering::SeqCst);
                 seek_in_book(open_track, cur_book, track_idx, track_offset_ms, pos_ms);
+                clear_rb.store(true, Ordering::SeqCst);
                 is_playing.store(auto_play, Ordering::SeqCst);
                 if auto_play {
                     persist_state(books_dir, progress_cache, cur_book, *track_idx, reported, *speed, false);
@@ -312,6 +316,24 @@ fn decoder_loop(
                 };
                 sleep_mode_atomic.store(next_mode as u8, Ordering::Relaxed);
                 sleep_rem_atomic.store(*sleep_rem_ms, Ordering::Relaxed);
+                crate::android_media::set_sleep_timer_active(matches!(
+                    next_mode,
+                    SleepTimerMode::Min15 | SleepTimerMode::Min30 | SleepTimerMode::Min45
+                ));
+            }
+            AudioCmd::ResetSleepTimer => {
+                let reset_ms = match *sleep_mode {
+                    SleepTimerMode::Min15 => Some(15 * 60 * 1000),
+                    SleepTimerMode::Min30 => Some(30 * 60 * 1000),
+                    SleepTimerMode::Min45 => Some(45 * 60 * 1000),
+                    SleepTimerMode::Off | SleepTimerMode::EndOfChapter => None,
+                };
+                if let Some(ms) = reset_ms {
+                    *sleep_rem_ms = ms;
+                    *last_sleep_tick = Instant::now();
+                    volume_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+                    sleep_rem_atomic.store(ms, Ordering::Relaxed);
+                }
             }
         }
         let playing_now = is_playing.load(Ordering::SeqCst);
@@ -369,6 +391,7 @@ fn decoder_loop(
                 persist_state(&books_dir, &mut progress_cache, &cur_book, track_idx, audible_now, speed, false);
                 last_save = Instant::now();
                 update_snapshot(&snapshot, &cur_book, track_idx, audible_now, false, speed);
+                crate::android_media::set_sleep_timer_active(false);
                 crate::android_media::sync_playback_state(false, audible_now, speed);
             } else if playing_flag && rem_now <= 5000 {
                 let ratio = (rem_now as f32 / 5000.0).clamp(0.0, 1.0);
@@ -767,7 +790,12 @@ fn read_ogg_header_pages(file: &mut File) -> Vec<u8> {
 fn open_track_at(book: &BookEntry, idx: usize, target_ms: u64) -> Option<OpenTrack> {
     use std::io::{Cursor, Read, Seek, SeekFrom};
     let track = book.tracks.get(idx)?;
-    let path = Path::new(&book.dir_path).join(&track.file_name);
+    let base = Path::new(&book.dir_path);
+    let path = if base.is_file() {
+        base.to_path_buf()
+    } else {
+        base.join(&track.file_name)
+    };
     android_log(&format!("open_track_at: idx={}, path={}, target_ms={}", idx, path.display(), target_ms));
     let mut file = match File::open(&path) {
         Ok(f) => f,
