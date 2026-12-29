@@ -1,0 +1,179 @@
+name: Build & Release (Android)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 34, build-tools 34.0.0 & NDK 27
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain & Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --locked
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build & sign Android APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD not set; signing with ephemeral debug keystore."
+            KS_PASS="android"
+            KEY_PASS="android"
+            keytool -genkeypair -v -keystore /tmp/release.keystore -alias debug \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=AudioBookP2P,O=CI,C=US"
+          fi
+          trap 'rm -f /tmp/release.keystore' EXIT
+
+          export CARGO_APK_RELEASE_KEYSTORE="/tmp/release.keystore"
+          export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$KS_PASS"
+          export PATH="$BUILD_TOOLS:$ANDROID_HOME/platform-tools:$PATH"
+
+          mkdir -p target/cargo-apk-temp-extra-link-libraries
+          cp "$SYSROOT/usr/lib/aarch64-linux-android/26/libaaudio.so" \
+             target/cargo-apk-temp-extra-link-libraries/libaaudio.so
+
+          cargo apk build --release --lib
+
+          APK_OUT="target/release/apk"
+          "$BUILD_TOOLS/aapt2" compile --dir android/res -o "$APK_OUT/compiled_res.zip"
+          "$BUILD_TOOLS/aapt2" link --auto-add-overlay \
+            --manifest AndroidManifest.xml \
+            -I "$ANDROID_JAR" \
+            -R "$APK_OUT/compiled_res.zip" \
+            -o "$APK_OUT/manifest_only.apk"
+
+          STAGE="$APK_OUT/stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          unzip -q -o "$APK_OUT/AudioBookP2P.apk" -d "$STAGE"
+          rm -rf "$STAGE/META-INF"
+          unzip -q -o "$APK_OUT/manifest_only.apk" -d "$STAGE"
+
+          DEX_INPUTS=()
+          DEX_FILE=$(find target/aarch64-linux-android/release/build -name 'classes.dex' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
+          if [ -n "$DEX_FILE" ]; then
+            echo "Found Slint classes.dex: $DEX_FILE"
+            DEX_INPUTS+=("$DEX_FILE")
+          elif [ -f "$STAGE/classes.dex" ]; then
+            echo "Found classes.dex inside base APK"
+            mv "$STAGE/classes.dex" "$APK_OUT/base_classes.dex"
+            DEX_INPUTS+=("$APK_OUT/base_classes.dex")
+          else
+            echo "No Slint classes.dex found; building DEX from android/src only"
+          fi
+
+          JAVA_OUT="$APK_OUT/java_classes"
+          rm -rf "$JAVA_OUT"
+          mkdir -p "$JAVA_OUT"
+          javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$JAVA_OUT" $(find android/src -name '*.java')
+          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$STAGE" "${DEX_INPUTS[@]}" $(find "$JAVA_OUT" -name '*.class')
+          cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" \
+             "$STAGE/lib/arm64-v8a/libc++_shared.so"
+
+          UNSIGNED="$APK_OUT/AudioBookP2P-patched.apk"
+          rm -f "$UNSIGNED"
+          python3 - "$STAGE" "$UNSIGNED" <<'PY'
+          import os, sys, zipfile
+          stage, out_apk = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(out_apk, 'w') as zf:
+              for root, _, files in os.walk(stage):
+                  for fn in sorted(files):
+                      full = os.path.join(root, fn)
+                      rel = os.path.relpath(full, stage).replace('\\', '/')
+                      comp = zipfile.ZIP_STORED if rel == 'resources.arsc' else zipfile.ZIP_DEFLATED
+                      zf.write(full, rel, compress_type=comp)
+          PY
+
+          ALIGNED="$APK_OUT/AudioBookP2P-aligned.apk"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$ALIGNED"
+
+          FINAL_APK="AudioBookP2P-android-arm64.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/release.keystore \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$FINAL_APK" \
+            "$ALIGNED"
+          ls -lh "$FINAL_APK"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioBookP2P-android-arm64.apk
+          path: AudioBookP2P-android-arm64.apk
+
+  release:
+    name: Create GitHub Release
+    needs: [build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
