@@ -839,28 +839,49 @@ fn resolve_quick_dir(kind: &str) -> PathBuf {
 fn open_android_manage_storage_settings() {
     use jni::objects::{JObject, JValue};
     let ctx = ndk_context::android_context();
+    if ctx.vm().is_null() || ctx.context().is_null() {
+        tracing::error!("[PERM] ndk_context is null");
+        return;
+    }
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else { return; };
     let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
     let Ok(mut env) = vm.attach_current_thread() else { return; };
     let pkg = env.call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])
         .ok().and_then(|v| v.l().ok()).and_then(|o| { let js = jni::objects::JString::from(o); env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned()) }).unwrap_or_else(|| "com.audiobook.p2pplayer".into());
-    let Ok(action) = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION") else { return; };
-    let Ok(uri_s) = env.new_string(format!("package:{}", pkg)) else { return; };
-    let Some(uri) = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&uri_s)])
-        .ok().and_then(|v| v.l().ok()) else { return; };
-    if let Ok(intent) = env.new_object("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", &[JValue::Object(&action), JValue::Object(&uri)]) {
-        let _ = env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x10000000)]);
-        if env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).is_err() {
-            let _ = env.exception_clear();
-            if let (Ok(fb_act), Ok(fb_int)) = (
-                env.new_string("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION"),
-                env.new_object("android/content/Intent", "()V", &[]),
-            ) {
-                let _ = env.call_method(&fb_int, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&fb_act)]);
-                let _ = env.call_method(&fb_int, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x10000000)]);
-                let _ = env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&fb_int)]);
+    let uri = env.new_string(format!("package:{}", pkg)).ok().and_then(|uri_s| {
+        env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&uri_s)])
+            .ok().and_then(|v| v.l().ok())
+    });
+
+    let try_start = |env: &mut jni::JNIEnv, act_name: &str, with_uri: bool| -> bool {
+        let Ok(act_str) = env.new_string(act_name) else { return false; };
+        let intent_res = if with_uri {
+            if let Some(ref u) = uri {
+                env.new_object("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", &[JValue::Object(&act_str), JValue::Object(u)])
+            } else {
+                return false;
             }
+        } else {
+            env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&act_str)])
+        };
+        let Ok(intent) = intent_res else {
+            let _ = env.exception_clear();
+            return false;
+        };
+        let _ = env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x10000000)]);
+        if env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).is_ok() {
+            true
+        } else {
+            let _ = env.exception_clear();
+            false
         }
+    };
+
+    if !try_start(&mut env, "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", true)
+        && !try_start(&mut env, "android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION", false)
+        && !try_start(&mut env, "android.settings.APPLICATION_DETAILS_SETTINGS", true)
+    {
+        tracing::warn!("[PERM] Failed to open any storage/app settings activity");
     }
 }
 
@@ -942,6 +963,9 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     }
     tracing::info!("[APP] android_main started");
+    unsafe {
+        ndk_context::initialize_android_context(app.vm_as_ptr(), app.activity_as_ptr());
+    }
     let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/user/0/com.audiobook.p2pplayer/files"));
     let _ = std::fs::create_dir_all(&data_dir);
     extract_bundled_catalog_asset(&app, &data_dir);
@@ -1766,6 +1790,19 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         let mut tk = p2p_tick.borrow_mut();
         *tk = tk.wrapping_add(1);
         if *tk % 4 == 0 {
+            if u.get_library_access_denied() {
+                let ch = ad_t.borrow().clone();
+                if std::fs::read_dir(&ch).is_ok() {
+                    u.set_library_access_denied(false);
+                    spawn_bg_scan(ch, lp_t.clone(), stx_t.clone(), true);
+                }
+            }
+            if u.get_picker_access_denied() {
+                let pdir = PathBuf::from(u.get_picker_current_dir().as_str());
+                if !pdir.as_os_str().is_empty() && std::fs::read_dir(&pdir).is_ok() {
+                    refresh_picker_ui(&u, &pdir);
+                }
+            }
             let on_ac = crate::android_media::is_external_power();
             p2p_t.set_external_power(on_ac);
             u.set_p2p_on_ac(on_ac);
