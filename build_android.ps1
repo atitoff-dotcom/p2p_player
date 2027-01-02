@@ -101,6 +101,21 @@ $ClassFiles = Get-ChildItem -Recurse -Filter "*.class" $JavaOut | ForEach-Object
 if ($LASTEXITCODE -ne 0) { throw "d8 merge failed" }
 Copy-Item "$NdkPath\toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so" -Destination "$StageDir\lib\arm64-v8a\libc++_shared.so" -Force
 
+$CatalogCandidates = @(
+    $env:CATALOG_PATH,
+    "assets\catalog.abidx.zst",
+    "catalog.abidx.zst",
+    "tools\db\catalog.abidx.zst"
+) | Where-Object { $_ -and (Test-Path $_ -PathType Leaf) }
+$BundledCatalog = $CatalogCandidates | Select-Object -First 1
+if ($BundledCatalog) {
+    New-Item -ItemType Directory -Force -Path "$StageDir\assets" | Out-Null
+    Copy-Item $BundledCatalog -Destination "$StageDir\assets\catalog.abidx.zst" -Force
+    Write-Host "Bundled catalog: $BundledCatalog"
+} else {
+    Write-Warning "catalog.abidx.zst not found in assets/, root, or tools/db/ - APK will be built without bundled catalog"
+}
+
 $UnsignedApk = "$ApkOutDir\AudioBookP2P-patched.apk"
 if (Test-Path $UnsignedApk) { Remove-Item -Force $UnsignedApk }
 $PyPack = @"
@@ -112,7 +127,7 @@ with zipfile.ZipFile(out_apk, 'w') as zf:
         for fn in sorted(files):
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, stage).replace('\\', '/')
-            comp = zipfile.ZIP_STORED if rel == 'resources.arsc' else zipfile.ZIP_DEFLATED
+            comp = zipfile.ZIP_STORED if (rel == 'resources.arsc' or rel.endswith('.zst')) else zipfile.ZIP_DEFLATED
             zf.write(full, rel, compress_type=comp)
 "@
 $PyPackFile = "$ApkOutDir\pack_apk.py"

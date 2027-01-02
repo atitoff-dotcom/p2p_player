@@ -57,6 +57,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CATALOG_URL: ${{ vars.CATALOG_URL || secrets.CATALOG_URL }}
         run: |
           set -euo pipefail
 
@@ -125,6 +126,22 @@ jobs:
           cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" \
              "$STAGE/lib/arm64-v8a/libc++_shared.so"
 
+          CATALOG_SRC=""
+          if [ -f "assets/catalog.abidx.zst" ]; then
+            CATALOG_SRC="assets/catalog.abidx.zst"
+          elif [ -n "${CATALOG_URL:-}" ]; then
+            mkdir -p "$APK_OUT/catalog_dl"
+            curl -fL "$CATALOG_URL" -o "$APK_OUT/catalog_dl/catalog.abidx.zst"
+            CATALOG_SRC="$APK_OUT/catalog_dl/catalog.abidx.zst"
+          fi
+          if [ -n "$CATALOG_SRC" ] && [ -s "$CATALOG_SRC" ]; then
+            mkdir -p "$STAGE/assets"
+            cp "$CATALOG_SRC" "$STAGE/assets/catalog.abidx.zst"
+            echo "Bundled catalog into APK: $CATALOG_SRC ($(wc -c < "$STAGE/assets/catalog.abidx.zst") bytes)"
+          else
+            echo "::warning::catalog.abidx.zst not found; APK will not contain bundled catalog!"
+          fi
+
           UNSIGNED="$APK_OUT/AudioBookP2P-patched.apk"
           rm -f "$UNSIGNED"
           python3 - "$STAGE" "$UNSIGNED" <<'PY'
@@ -135,7 +152,7 @@ jobs:
                   for fn in sorted(files):
                       full = os.path.join(root, fn)
                       rel = os.path.relpath(full, stage).replace('\\', '/')
-                      comp = zipfile.ZIP_STORED if rel == 'resources.arsc' else zipfile.ZIP_DEFLATED
+                      comp = zipfile.ZIP_STORED if (rel == 'resources.arsc' or rel.endswith('.zst')) else zipfile.ZIP_DEFLATED
                       zf.write(full, rel, compress_type=comp)
           PY
 

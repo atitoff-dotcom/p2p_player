@@ -898,6 +898,38 @@ pub unsafe extern "C" fn ndk_hash_memory(ptr: *const u8, len: usize) -> usize {
 }
 
 #[cfg(target_os = "android")]
+fn extract_bundled_catalog_asset(app: &slint::android::AndroidApp, data_dir: &Path) {
+    let Ok(cname) = std::ffi::CString::new("catalog.abidx.zst") else { return; };
+    let Some(mut asset) = app.asset_manager().open(&cname) else {
+        tracing::info!("[APP] bundled asset catalog.abidx.zst not present in APK");
+        return;
+    };
+    let asset_len = asset.length() as u64;
+    let dst_path = data_dir.join("catalog.abidx.zst");
+    let already_same = std::fs::metadata(&dst_path)
+        .map(|m| m.is_file() && m.len() == asset_len && asset_len > 0)
+        .unwrap_or(false);
+    if already_same {
+        return;
+    }
+    let tmp_path = data_dir.join("catalog.abidx.zst.tmp");
+    match std::fs::File::create(&tmp_path) {
+        Ok(mut out) => {
+            if let Err(e) = std::io::copy(&mut asset, &mut out) {
+                tracing::warn!("[APP] failed to extract catalog asset: {e}");
+                let _ = std::fs::remove_file(&tmp_path);
+                return;
+            }
+            let _ = std::fs::rename(&tmp_path, &dst_path);
+            tracing::info!("[APP] extracted bundled catalog.abidx.zst ({} bytes)", asset_len);
+        }
+        Err(e) => {
+            tracing::warn!("[APP] failed to create catalog destination file: {e}");
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: slint::android::AndroidApp) {
     {
@@ -912,6 +944,7 @@ fn android_main(app: slint::android::AndroidApp) {
     tracing::info!("[APP] android_main started");
     let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/user/0/com.audiobook.p2pplayer/files"));
     let _ = std::fs::create_dir_all(&data_dir);
+    extract_bundled_catalog_asset(&app, &data_dir);
     slint::android::init(app).unwrap();
     let ui = AppWindow::new().unwrap();
     setup_ui_and_run(ui, PathBuf::from("/storage/emulated/0/Audiobooks"), data_dir);

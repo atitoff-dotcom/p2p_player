@@ -18,6 +18,7 @@ playback.bin
 catalog_store/
 *.abidx
 *.abidx.zst
+!assets/catalog.abidx.zst
 *.log
 *.tmp
 
@@ -28,6 +29,8 @@ catalog_store/
 *.cdr
 
 # IDE & OS
+agentbox.md
+agentbox_bridge.md
 .vscode/
 .idea/
 *.swp
