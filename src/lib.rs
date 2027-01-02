@@ -786,7 +786,10 @@ fn list_subfolders(dir: &Path) -> (Vec<UiFolderItem>, bool) {
         #[cfg(not(windows))]
         { return list_subfolders(Path::new("/storage/emulated/0")); }
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return (Vec::new(), true); };
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return (Vec::new(), is_storage_access_denied(dir)),
+    };
     let mut items: Vec<(String, String)> = rd.filter_map(|e| e.ok())
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| {
@@ -835,6 +838,30 @@ fn resolve_quick_dir(kind: &str) -> PathBuf {
     }
 }
 
+fn is_storage_access_denied(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(target_os = "android")]
+            if dir.starts_with("/storage/emulated/0") {
+                if std::fs::read_dir("/storage/emulated/0").is_ok() {
+                    let _ = std::fs::create_dir_all(dir);
+                    return false;
+                }
+                return true;
+            }
+            let mut cur = dir.parent();
+            while let Some(p) = cur {
+                if p.as_os_str().is_empty() { break; }
+                if p.exists() { return std::fs::read_dir(p).is_err(); }
+                cur = p.parent();
+            }
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 #[cfg(target_os = "android")]
 fn open_android_manage_storage_settings() {
     use jni::objects::{JObject, JValue};
@@ -849,6 +876,18 @@ fn open_android_manage_storage_settings() {
         std::mem::forget(activity);
         return;
     };
+    let sdk_int = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").ok().and_then(|v| v.i().ok()).unwrap_or(30);
+    if sdk_int < 30 {
+        if let (Ok(cls), Ok(r), Ok(w)) = (env.find_class("java/lang/String"), env.new_string("android.permission.READ_EXTERNAL_STORAGE"), env.new_string("android.permission.WRITE_EXTERNAL_STORAGE")) {
+            if let Ok(arr) = env.new_object_array(2, cls, JObject::null()) {
+                let _ = env.set_object_array_element(&arr, 0, r);
+                let _ = env.set_object_array_element(&arr, 1, w);
+                let ao = JObject::from(arr);
+                let _ = env.call_method(&activity, "requestPermissions", "([Ljava/lang/String;I)V", &[JValue::Object(&ao), JValue::Int(101)]);
+                let _ = env.exception_clear();
+            }
+        }
+    }
     let pkg = env.call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])
         .ok().and_then(|v| v.l().ok()).and_then(|o| { let js = jni::objects::JString::from(o); env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned()) }).unwrap_or_else(|| "com.audiobook.p2pplayer".into());
     let uri = env.new_string(format!("package:{}", pkg)).ok().and_then(|uri_s| {
@@ -999,7 +1038,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
     {
         let d0 = active_dir.borrow().clone();
         ui.set_library_dir(SharedString::from(d0.to_string_lossy().as_ref()));
-        ui.set_library_access_denied(std::fs::read_dir(&d0).is_err());
+        ui.set_library_access_denied(is_storage_access_denied(&d0));
     }
 
     let init_books = load_library(&lib_p).and_then(|lib| {
@@ -1271,7 +1310,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
             p2p_c.set_downloads_dir(ch.join("P2P_Downloads"));
             *a.borrow_mut() = None;
             *c.borrow_mut() = usize::MAX;
-            let denied = std::fs::read_dir(&ch).is_err();
+            let denied = is_storage_access_denied(&ch);
             if let Some(u) = uw.upgrade() {
                 u.set_library_dir(SharedString::from(cs));
                 u.set_library_access_denied(denied);
@@ -1735,7 +1774,7 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
                 }
             }
             let (cn, cl, cf) = bm_t.reload(sc.books, &ch);
-            let denied = std::fs::read_dir(&ch).is_err();
+            let denied = is_storage_access_denied(&ch);
             u.set_count_new(cn);
             u.set_count_listening(cl);
             u.set_count_finished(cf);
@@ -1795,14 +1834,14 @@ fn setup_ui_and_run(ui: AppWindow, default_books_dir: PathBuf, data_dir: PathBuf
         if *tk % 4 == 0 {
             if u.get_library_access_denied() {
                 let ch = ad_t.borrow().clone();
-                if std::fs::read_dir(&ch).is_ok() {
+                if !is_storage_access_denied(&ch) {
                     u.set_library_access_denied(false);
                     spawn_bg_scan(ch, lp_t.clone(), stx_t.clone(), true);
                 }
             }
             if u.get_picker_access_denied() {
                 let pdir = PathBuf::from(u.get_picker_current_dir().as_str());
-                if !pdir.as_os_str().is_empty() && std::fs::read_dir(&pdir).is_ok() {
+                if !pdir.as_os_str().is_empty() && !is_storage_access_denied(&pdir) {
                     refresh_picker_ui(&u, &pdir);
                 }
             }

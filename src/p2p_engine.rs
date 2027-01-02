@@ -450,8 +450,11 @@ impl P2pEngine {
                 "router.bittorrent.com:6881".to_string(),
                 "router.utorrent.com:6881".to_string(),
                 "dht.libtorrent.org:25401".to_string(),
-                "dht.aelitis.com:6881".to_string(),
                 "dht.transmissionbt.com:6881".to_string(),
+                "router.silotis.us:6881".to_string(),
+                "87.98.162.88:6881".to_string(),
+                "67.215.246.10:6881".to_string(),
+                "82.221.103.244:6881".to_string(),
             ]),
             port: None,
             persistence: Some(DhtPersistenceConfig {

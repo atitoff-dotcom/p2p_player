@@ -113,7 +113,18 @@ async fn run_p2p_session(
         sequential_window: 3,
         trackers: PUBLIC_TRACKERS.iter().map(|s| (*s).to_string()).collect(),
     };
-    let Ok(engine) = P2pEngine::start(cfg, LogSink::new(256)).await else { return; };
+    let engine = match P2pEngine::start(cfg, LogSink::new(256)).await {
+        Ok(e) => e,
+        Err(err) => {
+            let msg = format!("Ошибка запуска P2P: {:#}", err);
+            crate::audio::android_log(&format!("[P2P] {}", msg));
+            let mut map = st_bg.write().unwrap();
+            for st in map.values_mut() {
+                st.state = P2pItemState::Error(msg.clone());
+            }
+            return;
+        }
+    };
 
     let mut next_index: usize = 1000;
     let mut index_by_hash: HashMap<[u8; 20], usize> = HashMap::new();
