@@ -845,7 +845,10 @@ fn open_android_manage_storage_settings() {
     }
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else { return; };
     let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    let Ok(mut env) = vm.attach_current_thread() else { return; };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        std::mem::forget(activity);
+        return;
+    };
     let pkg = env.call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])
         .ok().and_then(|v| v.l().ok()).and_then(|o| { let js = jni::objects::JString::from(o); env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned()) }).unwrap_or_else(|| "com.audiobook.p2pplayer".into());
     let uri = env.new_string(format!("package:{}", pkg)).ok().and_then(|uri_s| {
@@ -870,9 +873,11 @@ fn open_android_manage_storage_settings() {
         };
         let _ = env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x10000000)]);
         if env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]).is_ok() {
+            crate::audio::android_log(&format!("[PERM] Opened settings: {}", act_name));
             true
         } else {
             let _ = env.exception_clear();
+            crate::audio::android_log(&format!("[PERM] Failed settings: {}", act_name));
             false
         }
     };
@@ -881,8 +886,9 @@ fn open_android_manage_storage_settings() {
         && !try_start(&mut env, "android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION", false)
         && !try_start(&mut env, "android.settings.APPLICATION_DETAILS_SETTINGS", true)
     {
-        tracing::warn!("[PERM] Failed to open any storage/app settings activity");
+        crate::audio::android_log("[PERM] Failed to open any storage/app settings activity");
     }
+    std::mem::forget(activity);
 }
 
 #[cfg(target_os = "android")]
@@ -963,9 +969,6 @@ fn android_main(app: slint::android::AndroidApp) {
         }
     }
     tracing::info!("[APP] android_main started");
-    unsafe {
-        ndk_context::initialize_android_context(app.vm_as_ptr(), app.activity_as_ptr());
-    }
     let data_dir = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/user/0/com.audiobook.p2pplayer/files"));
     let _ = std::fs::create_dir_all(&data_dir);
     extract_bundled_catalog_asset(&app, &data_dir);
